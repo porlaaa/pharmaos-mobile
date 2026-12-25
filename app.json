@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "name": "PharmaOS",
+    "slug": "pharmaos-mobile",
+    "version": "1.0.0",
+    "userInterfaceStyle": "light",
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "ใช้กล้องสแกนบาร์โค้ดสินค้าใน PharmaOS",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ]
+    ],
+    "web": { "bundler": "metro" }
+  }
+}

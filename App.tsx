@@ -1,0 +1,522 @@
+import Management from "./Management";
+import bundle from "./management.json";
+import { useRef, useState } from "react";
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
+import {
+  ApiError,
+  login,
+  organization,
+  type Branch,
+  type Category,
+  type Draft,
+  type Product,
+  type Session,
+} from "./api";
+
+function Button({
+  label,
+  onPress,
+  light = false,
+  disabled = false,
+}: {
+  label: string;
+  onPress: () => void;
+  light?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        s.button,
+        light && s.light,
+        { opacity: pressed || disabled ? 0.55 : 1 },
+      ]}
+    >
+      <Text
+        style={{
+          color: light ? "#075f57" : "white",
+          fontWeight: "700",
+          fontSize: 16,
+        }}
+      >
+        {label}
+      </Text>
+    </Pressable>
+  );
+}
+
+function Field({
+  label,
+  value,
+  change,
+  secret,
+  submit,
+}: {
+  label: string;
+  value: string;
+  change: (text: string) => void;
+  secret?: boolean;
+  submit?: () => void;
+}) {
+  return (
+    <View style={{ gap: 5 }}>
+      <Text style={s.caption}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        style={s.field}
+        value={value}
+        autoCapitalize="none"
+        autoCorrect={false}
+        secureTextEntry={secret}
+        onChangeText={change}
+        onSubmitEditing={submit}
+        maxLength={secret ? 72 : 160}
+      />
+    </View>
+  );
+}
+
+const blank: Draft = {
+  name: "",
+  sku: "",
+  base_unit: "",
+  category_id: "",
+  medicine: false,
+};
+
+export default function App() {
+  const [org, setOrg] = useState(organization);
+  const [subject, setSubject] = useState("");
+  const [password, setPassword] = useState("");
+  const [session, setSession] = useState<Session>();
+  const [manage, openManagement] = useState(false);
+  const [initialModule, selectModule] = useState("");
+  const [branch, setBranch] = useState<Branch>();
+  const [rows, setRows] = useState<Product[]>([]);
+  const [query, setQuery] = useState("");
+  const [applied, setApplied] = useState("");
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [draft, setDraft] = useState<Draft>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const lock = useRef(false);
+  const scroll = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
+
+  async function run(task: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await task();
+    } catch (e) {
+      if (session && e instanceof ApiError && e.status === 401) {
+        resetCatalog();
+        setSession(undefined);
+        setError("เซสชันหมดอายุ กรุณาเข้าสู่ระบบอีกครั้ง");
+        return;
+      }
+      setError(e instanceof Error ? e.message : "ทำรายการไม่สำเร็จ");
+      top();
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  function resetCatalog() {
+    setRows([]);
+    setQuery("");
+    setApplied("");
+    openManagement(false);
+    selectModule("");
+    setBranch(undefined);
+    setDraft(undefined);
+    setCategories([]);
+    setNotice("");
+    setError("");
+    top();
+  }
+  function signIn() {
+    void run(async () => {
+      const next = await login(org.trim(), subject.trim(), password);
+      setPassword("");
+      setSession(next);
+      top();
+    });
+  }
+  async function search(term: string, selected = branch!, more = false) {
+    const result = await session!.products(
+      selected.branch_id,
+      term,
+      more ? rows.length : 0,
+    );
+    setBranch(selected);
+    setApplied(term);
+    setRows(more ? [...rows, ...result] : result);
+    setHasMore(result.length === 30);
+    if (!more) top();
+  }
+  const [hasMore, setHasMore] = useState(false);
+  const refresh = () => run(() => search(query.trim()));
+  const canCreate = session?.permissions.some(
+    (p) => p === "*" || p === "catalog",
+  );
+  const canRead = session?.permissions.some((p) => p === "*" || p === "read");
+  const modules = bundle.modules.filter(({ scope }) =>
+    session?.permissions.some((p) => p === "*" || p === scope),
+  );
+  function launch(path: string) {
+    selectModule(path);
+    openManagement(true);
+  }
+  function save() {
+    if (!draft || !branch || !session) return;
+    void run(async () => {
+      const product = await session.create(branch.branch_id, {
+        ...draft,
+        name: draft.name.trim(),
+        sku: draft.sku.trim(),
+        base_unit: draft.base_unit.trim(),
+        barcode: draft.barcode?.trim() || undefined,
+      });
+      setDraft(undefined);
+      setRows([product]);
+      setHasMore(false);
+      setQuery(product.sku);
+      setApplied(product.sku);
+      setNotice("บันทึกสินค้าแล้ว");
+      top();
+    });
+  }
+  if (manage && session && branch)
+    return (
+      <SafeAreaProvider>
+        <SafeAreaView style={s.root}>
+          <Management
+            key={branch.branch_id}
+            session={session}
+            branch={branch}
+            initialModule={initialModule}
+            switchTo={(b) => {
+              setRows([]);
+              setQuery("");
+              setApplied("");
+              setBranch(b);
+              selectModule("");
+            }}
+            close={() => {
+              openManagement(false);
+              if (canRead) void run(() => search("", branch));
+            }}
+            exit={() => {
+              resetCatalog();
+              setSession(undefined);
+              setSubject("");
+            }}
+          />
+        </SafeAreaView>
+      </SafeAreaProvider>
+    );
+  return (
+    <SafeAreaProvider>
+      <SafeAreaView style={s.root}>
+        <ScrollView
+          ref={scroll}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+          contentContainerStyle={s.content}
+        >
+          <View style={s.row}>
+            <Text style={s.brand}>✚ PharmaOS</Text>
+            {session && (
+              <Button
+                light
+                label="ออกทุกเครื่อง"
+                disabled={busy}
+                onPress={() =>
+                  run(async () => {
+                    try {
+                      await session.logout();
+                    } catch {
+                      throw new Error(
+                        "ออกจากเครื่องนี้แล้ว แต่ยืนยันการยกเลิกเซสชันบนเซิร์ฟเวอร์ไม่ได้",
+                      );
+                    } finally {
+                      resetCatalog();
+                      setSession(undefined);
+                      setSubject("");
+                    }
+                  })
+                }
+              />
+            )}
+          </View>
+          <View
+            pointerEvents={busy ? "none" : "auto"}
+            accessibilityState={{ busy }}
+            style={s.stack}
+          >
+            {branch && (
+              <View style={s.row}>
+                <Text style={[s.caption, { flex: 1 }]}>
+                  {branch.code} · {branch.name}
+                </Text>
+                {!draft && (
+                  <Button light label="เปลี่ยนสาขา" onPress={resetCatalog} />
+                )}
+              </View>
+            )}
+            <Text style={s.title}>
+              {!session
+                ? "เข้าสู่ระบบ"
+                : !branch
+                  ? "เลือกสาขา"
+                  : draft
+                    ? "เพิ่มสินค้า"
+                    : "บริหารร้าน"}
+            </Text>
+            {!!error && (
+              <Text accessibilityRole="alert" style={s.error}>
+                {error}
+              </Text>
+            )}
+            {!!notice && <Text style={s.success}>{notice}</Text>}
+            {busy && <Text style={s.caption}>กำลังดำเนินการ…</Text>}
+            {!session ? (
+              <View style={s.card}>
+                <Field label="รหัสองค์กร" value={org} change={setOrg} />
+                <Field label="ชื่อผู้ใช้" value={subject} change={setSubject} />
+                <Field
+                  label="รหัสผ่าน"
+                  value={password}
+                  change={setPassword}
+                  secret
+                  submit={signIn}
+                />
+                <Button
+                  label="เข้าสู่ระบบ"
+                  onPress={signIn}
+                  disabled={!org.trim() || !subject.trim() || !password}
+                />
+              </View>
+            ) : !branch ? (
+              <>
+                {!session.branches.length && <Text>ยังไม่ได้รับสิทธิ์สาขา</Text>}
+                {session.branches.map((b) => (
+                  <Button
+                    key={b.branch_id}
+                    label={b.code + " · " + b.name}
+                    onPress={() => {
+                      // The native launcher is still usable if the optional
+                      // quick catalog query fails or the network is slow.
+                      setBranch(b);
+                      if (canRead)
+                        void run(() => search("", b));
+                    }}
+                  />
+                ))}
+                <Button light label="รีเฟรชสิทธิ์และสาขา" onPress={() => void run(async () => {
+                  const profile = await session.refreshProfile();
+                  setSession({ ...session, ...profile, profile });
+                  setNotice("อัปเดตสิทธิ์และสาขาแล้ว");
+                })} />
+              </>
+            ) : draft ? (
+              <View style={s.card}>
+                <Field
+                  label="SKU"
+                  value={draft.sku}
+                  change={(sku) => setDraft({ ...draft, sku })}
+                />
+                <Field
+                  label="ชื่อสินค้า"
+                  value={draft.name}
+                  change={(name) => setDraft({ ...draft, name })}
+                />
+                <Field
+                  label="หน่วยฐาน"
+                  value={draft.base_unit}
+                  change={(base_unit) => setDraft({ ...draft, base_unit })}
+                />
+                <Field
+                  label="บาร์โค้ด (ถ้ามี)"
+                  value={draft.barcode ?? ""}
+                  change={(barcode) => setDraft({ ...draft, barcode })}
+                />
+                <View style={s.row}>
+                  <Text style={s.caption}>เป็นยา</Text>
+                  <Switch
+                    accessibilityLabel="เป็นยา"
+                    value={draft.medicine}
+                    onValueChange={(medicine) =>
+                      setDraft({ ...draft, medicine })
+                    }
+                  />
+                </View>
+                <Text style={s.caption}>หมวดหมู่</Text>
+                <View style={s.wrap}>
+                  {categories.map((c) => (
+                    <Button
+                      key={c.id}
+                      light={draft.category_id !== c.id}
+                      label={c.name}
+                      onPress={() => setDraft({ ...draft, category_id: c.id })}
+                    />
+                  ))}
+                </View>
+                <Button
+                  label="บันทึกสินค้า"
+                  onPress={save}
+                  disabled={
+                    busy ||
+                    !draft.name.trim() ||
+                    !draft.sku.trim() ||
+                    !draft.base_unit.trim() ||
+                    !draft.category_id
+                  }
+                />
+                <Button
+                  light
+                  label="ยกเลิก"
+                  onPress={() => {
+                    setDraft(undefined);
+                    setError("");
+                    top();
+                  }}
+                />
+              </View>
+            ) : (
+              <>
+                <Button
+                  label="บริหารร้าน · เปิดทุกโมดูล"
+                  onPress={() => launch("")}
+                  disabled={!canRead}
+                />
+                {!canRead && <Text style={s.error}>บัญชีนี้ไม่มีสิทธิ์ read ที่ Web ต้องใช้สำหรับเปิดพื้นที่ทำงาน กรุณาติดต่อผู้ดูแลระบบ</Text>}
+                <View style={s.moduleGrid}>
+                  {modules.map(({ path, label }) => (
+                    <Pressable key={path} accessibilityRole="button" accessibilityLabel={"เปิดโมดูล " + label} disabled={!canRead} onPress={() => launch(path)} style={s.moduleCard}>
+                      <Text style={s.name}>{label}</Text>
+                      <Text style={s.caption}>เปิด ›</Text>
+                    </Pressable>
+                  ))}
+                </View>
+                {canRead && <>
+                <Text style={s.title}>ค้นหาสินค้าด่วน</Text>
+                <Field
+                  label="ค้นหาชื่อสินค้า สารสำคัญ หรือ SKU"
+                  value={query}
+                  change={setQuery}
+                  submit={refresh}
+                />
+                <View style={s.wrap}>
+                  <Button label="ค้นหา" onPress={refresh} />
+                  <Button light label="รีเฟรช" onPress={refresh} />
+                  {canCreate && (
+                    <Button
+                      label="+ เพิ่มสินค้า"
+                      onPress={() =>
+                        run(async () => {
+                          const list = await session.categories(
+                            branch.branch_id,
+                          );
+                          if (!list.length)
+                            throw new Error("กรุณาเพิ่มหมวดหมู่ในระบบก่อน");
+                          setCategories(list);
+                          setDraft(blank);
+                          top();
+                        })
+                      }
+                    />
+                  )}
+                </View>
+                {!rows.length && <Text style={s.caption}>ไม่พบสินค้า</Text>}
+                {rows.map((p) => (
+                  <View key={p.id} style={s.item}>
+                    <Text style={s.name}>{p.name}</Text>
+                    <Text style={s.caption}>
+                      {p.sku} · {p.base_unit}
+                      {p.medicine ? "  ·  ยา" : ""}
+                    </Text>
+                  </View>
+                ))}
+                {hasMore && (
+                  <Button
+                    light
+                    label="โหลดเพิ่ม"
+                    onPress={() => run(() => search(applied, branch, true))}
+                  />
+                )}
+                </>}
+              </>
+            )}
+          </View>
+        </ScrollView>
+      </SafeAreaView>
+    </SafeAreaProvider>
+  );
+}
+
+const s = StyleSheet.create({
+  root: { flex: 1, backgroundColor: "#f2f7f6" },
+  content: {
+    width: "100%",
+    maxWidth: 620,
+    alignSelf: "center",
+    padding: 18,
+    paddingBottom: 56,
+    gap: 24,
+  },
+  brand: { color: "#00665a", fontSize: 21, fontWeight: "800" },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  wrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  moduleGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
+  moduleCard: { flexBasis: "46%", flexGrow: 1, minHeight: 76, backgroundColor: "white", borderRadius: 12, padding: 12, justifyContent: "space-between", gap: 6, borderWidth: 1, borderColor: "#dceeea" },
+  stack: { gap: 13 },
+  title: { fontSize: 27, fontWeight: "700", color: "#103634" },
+  card: { backgroundColor: "white", padding: 18, gap: 16, borderRadius: 18 },
+  item: { backgroundColor: "white", padding: 16, gap: 4, borderRadius: 12 },
+  name: { fontSize: 18, color: "#103634", fontWeight: "600" },
+  caption: { color: "#405e5b", fontSize: 15 },
+  field: {
+    borderWidth: 1,
+    borderColor: "#a3beba",
+    backgroundColor: "white",
+    padding: 12,
+    borderRadius: 10,
+    fontSize: 16,
+    color: "#103634",
+  },
+  button: {
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    minHeight: 46,
+    borderRadius: 10,
+    backgroundColor: "#00665a",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  light: { backgroundColor: "#dceeea" },
+  success: { color: "#00665a", fontSize: 16 },
+  error: { color: "#962e21", fontSize: 16 },
+});
