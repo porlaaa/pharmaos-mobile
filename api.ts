@@ -19,6 +19,11 @@ export type Draft = {
 export type Product = Draft & { id: string };
 
 const errors: Record<string, string> = {
+  image_upload_not_ready:
+    "เซิร์ฟเวอร์ยังไม่ได้เปิดสิทธิ์บันทึกรูปภาพ กรุณาติดต่อผู้ดูแล หรือลบรูปก่อนบันทึกสินค้า",
+  vision_not_configured: "ยังไม่ได้ตั้งค่า AI บนเซิร์ฟเวอร์",
+  vision_unavailable: "AI ไม่พร้อมหรืออ่านฉลากไม่ได้ กรุณากรอกเอง",
+  invalid_barcode: "รูปแบบบาร์โค้ดหรือเลขตรวจสอบไม่ถูกต้อง",
   invalid_credentials: "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง",
   invalid_input: "ตรวจสอบข้อมูลและความยาวของแต่ละช่อง",
   duplicate: "รหัสสินค้าหรือบาร์โค้ดซ้ำ กรุณาค้นหาสินค้าเดิม",
@@ -131,9 +136,15 @@ export async function login(org_id: string, subject: string, password: string) {
   let profile = await call<Profile>("auth/me");
   const retries = new Map<string, string>();
   return {
-    get permissions() { return profile.permissions; },
-    get branches() { return profile.branches; },
-    get profile() { return profile; },
+    get permissions() {
+      return profile.permissions;
+    },
+    get branches() {
+      return profile.branches;
+    },
+    get profile() {
+      return profile;
+    },
     async refreshProfile() {
       profile = await call<Profile>("auth/me");
       return profile;

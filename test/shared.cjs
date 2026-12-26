@@ -135,6 +135,27 @@ async function workflow(browser, owner) {
   console.log(
     "PASS Web search + authorized edit, same product ID, Expo refresh",
   );
+  await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
+  await fill("กรอกบาร์โค้ด", "4066447835229");
+  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  await visible(mobile, "ไม่พบสินค้า");
+  await button(mobile, "ลงทะเบียนสินค้าใหม่").click();
+  await fill("ชื่อสินค้า", "Mivolis Narbenpflege");
+  await fill("หน่วยฐาน", "tube");
+  await button(mobile, "ของใช้").click();
+  await fill("แบรนด์", "Mivolis");
+  await fill("ขนาดบรรจุ", "30 ml");
+  await fill("ประเทศผู้ผลิต", "Germany");
+  await mobile.getByRole("switch").last().click();
+  await button(mobile, "บันทึกสินค้า").click();
+  await visible(mobile, "Mivolis Narbenpflege");
+  await button(mobile, "‹ กลับเมนู").click();
+  await web.getByLabel("ค้นหารายการ").fill("4066447835229");
+  // Web catalog searches SKU; scanner registration uses the barcode as the initial SKU.
+  await visible(web, "Mivolis Narbenpflege");
+  console.log(
+    "PASS Smart scanner manual entry, unknown registration and Web consistency",
+  );
   const errors = [];
   mobile.on("pageerror", (e) => errors.push(e.message.slice(0, 140)));
   const failed = [];
@@ -143,41 +164,82 @@ async function workflow(browser, owner) {
       failed.push([new URL(r.url()).pathname, r.status()]);
   });
   // Native launcher is generated from the same route metadata as Web.
-  assert.equal(await mobile.getByRole("button", { name: /^เปิดโมดูล / }).count(), 11);
+  assert.equal(
+    await mobile.getByRole("button", { name: /^เปิดโมดูล / }).count(),
+    11,
+  );
   assert.equal(await button(mobile, "เปิดโมดูล ขายหน้าร้าน").count(), 0);
   await button(mobile, "เปิดโมดูล สินค้าและยา").click();
   const frame = mobile.frameLocator("iframe");
-  await frame.getByRole("heading", { name: "สินค้าและยา", exact: true }).waitFor();
+  await frame
+    .getByRole("heading", { name: "สินค้าและยา", exact: true })
+    .waitFor();
   // Manual entry exercises the same bridge and product lookup as camera output.
   await button(frame, "สแกนค้นหา / เพิ่มสินค้า").click();
   await fill("รหัสบาร์โค้ดด้วยตนเอง", "DEMO-1");
   await button(mobile, "ใช้รหัสนี้").click();
-  await frame.getByRole("dialog").getByText("สินค้าสมมติ 1", { exact: true }).first().waitFor();
+  await frame
+    .getByRole("dialog")
+    .getByText("สินค้าสมมติ 1", { exact: true })
+    .first()
+    .waitFor();
   await button(frame.getByRole("dialog"), "ปิด").click();
   // Verify direct bridge attempts cannot reach retail writes (including checkout
   // of an unknown sale). Backend remains the authority for actual permissions.
-  for (const path of ["pos/sales", "pos/suspend", "pos/checkout", "pos/qr", "pos/validate"]) {
-    const rejected = await frame.locator("body").evaluate((_, path) => new Promise((resolve, reject) => {
-      const id = "blocked-" + path;
-      const timer = setTimeout(() => reject(Error("bridge timeout")), 5000);
-      const receive = (event) => {
-        if (event.data?.id !== id) return;
-        clearTimeout(timer);
-        window.removeEventListener("message", receive);
-        resolve(event.data.error);
-      };
-      window.addEventListener("message", receive);
-      parent.postMessage(JSON.stringify({ id, action: "api", path, method: "POST", key: "blocked-test-123", data: { sale_id: "unknown", wholesale: false } }), "*");
-    }), path);
+  for (const path of [
+    "pos/sales",
+    "pos/suspend",
+    "pos/checkout",
+    "pos/qr",
+    "pos/validate",
+  ]) {
+    const rejected = await frame.locator("body").evaluate(
+      (_, path) =>
+        new Promise((resolve, reject) => {
+          const id = "blocked-" + path;
+          const timer = setTimeout(() => reject(Error("bridge timeout")), 5000);
+          const receive = (event) => {
+            if (event.data?.id !== id) return;
+            clearTimeout(timer);
+            window.removeEventListener("message", receive);
+            resolve(event.data.error);
+          };
+          window.addEventListener("message", receive);
+          parent.postMessage(
+            JSON.stringify({
+              id,
+              action: "api",
+              path,
+              method: "POST",
+              key: "blocked-test-123",
+              data: { sale_id: "unknown", wholesale: false },
+            }),
+            "*",
+          );
+        }),
+      path,
+    );
     assert.equal(rejected, "ไม่รองรับรายการนี้บนมือถือ", path);
   }
-  console.log("PASS 11 native module shortcuts, manual barcode and retail bridge rejection");
+  console.log(
+    "PASS 11 native module shortcuts, manual barcode and retail bridge rejection",
+  );
   // Import with explicit validation and archive through the existing Web forms.
   await button(frame, "ตรวจไฟล์").click();
   const importing = frame.getByRole("dialog");
   await importing.locator('input[type="file"]').setInputFiles({
-    name: "mobile-import.json", mimeType: "application/json",
-    buffer: Buffer.from(JSON.stringify([{ sku: "MOBILE-IMPORT", name: "สินค้านำเข้าทดสอบ", base_unit: "ชิ้น", category_id: rows[0].category_id }])),
+    name: "mobile-import.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify([
+        {
+          sku: "MOBILE-IMPORT",
+          name: "สินค้านำเข้าทดสอบ",
+          base_unit: "ชิ้น",
+          category_id: rows[0].category_id,
+        },
+      ]),
+    ),
   });
   await button(importing, "ตรวจสอบ").click();
   await visible(importing, "ผ่านการตรวจสอบ");
@@ -188,8 +250,17 @@ async function workflow(browser, owner) {
   await button(frame, "เก็บถาวร").click();
   await button(frame.getByRole("dialog"), "ยืนยัน").click();
   await frame.getByRole("dialog").waitFor({ state: "hidden" });
-  assert.ok((await owner.query("select archived_at from products where org_id=$1 and sku=$2", [org_id, "MOBILE-IMPORT"])).rows[0].archived_at);
-  console.log("PASS mobile product JSON validation, import and non-destructive archival");
+  assert.ok(
+    (
+      await owner.query(
+        "select archived_at from products where org_id=$1 and sku=$2",
+        [org_id, "MOBILE-IMPORT"],
+      )
+    ).rows[0].archived_at,
+  );
+  console.log(
+    "PASS mobile product JSON validation, import and non-destructive archival",
+  );
   await button(mobile, "‹ กลับเมนูบริหารร้าน · B1").click();
   await button(mobile, "บริหารร้าน · เปิดทุกโมดูล").click();
   await visible(frame, "ภาพรวมร้านยา");
@@ -291,7 +362,15 @@ async function workflow(browser, owner) {
       await button(dialog, "ยืนยัน").click();
       await dialog.waitFor({ state: "hidden" });
       await visible(frame, "MOBILE-GROUP");
-      assert.equal((await owner.query("select id from customer_groups where org_id=$1 and name=$2", [org_id, "MOBILE-GROUP"])).rowCount, 1);
+      assert.equal(
+        (
+          await owner.query(
+            "select id from customer_groups where org_id=$1 and name=$2",
+            [org_id, "MOBILE-GROUP"],
+          )
+        ).rowCount,
+        1,
+      );
       console.log("PASS mobile customer group creation");
     }
     if (path === "finance") {
@@ -304,7 +383,15 @@ async function workflow(browser, owner) {
       await dialog.getByLabel("เหตุผล").fill("Mobile test");
       await button(dialog, "ยืนยัน").click();
       await dialog.waitFor({ state: "hidden" });
-      assert.equal((await owner.query("select amount::text from operating_entries where branch_id=$1 and category=$2", [branch, "MOBILE-EXPENSE"])).rows[0].amount, "12.34");
+      assert.equal(
+        (
+          await owner.query(
+            "select amount::text from operating_entries where branch_id=$1 and category=$2",
+            [branch, "MOBILE-EXPENSE"],
+          )
+        ).rows[0].amount,
+        "12.34",
+      );
       console.log("PASS mobile finance decimal amount and branch-scoped write");
     }
     if (path === "settings") {
@@ -314,7 +401,15 @@ async function workflow(browser, owner) {
       await dialog.getByLabel("แจ้งเตือนก่อนหมดอายุ (วัน)").fill("45");
       await button(dialog, "ยืนยัน").click();
       await dialog.waitFor({ state: "hidden" });
-      assert.equal((await owner.query("select settings->>'days' days from system_settings where org_id=$1 and setting_key='ui.expiry'", [org_id])).rows[0].days, "45");
+      assert.equal(
+        (
+          await owner.query(
+            "select settings->>'days' days from system_settings where org_id=$1 and setting_key='ui.expiry'",
+            [org_id],
+          )
+        ).rows[0].days,
+        "45",
+      );
       console.log("PASS mobile system expiry setting");
     }
     if (path === "wholesale") {
@@ -369,7 +464,10 @@ async function workflow(browser, owner) {
   await visible(mobile, "อัปเดตสิทธิ์และสาขาแล้ว");
   assert.equal(await mobile.getByRole("button", { name: /^B2 ·/ }).count(), 0);
   await button(mobile, "B1 · สาขาจำลอง 1").click();
-  assert.equal(await mobile.getByRole("button", { name: /^เปิดโมดูล / }).count(), 3);
+  assert.equal(
+    await mobile.getByRole("button", { name: /^เปิดโมดูล / }).count(),
+    3,
+  );
   for (const label of ["ภาพรวม", "ประวัติการขาย", "สินค้าและยา"])
     assert.equal(await button(mobile, "เปิดโมดูล " + label).count(), 1);
   await button(mobile, "บริหารร้าน · เปิดทุกโมดูล").click();
@@ -404,8 +502,17 @@ async function workflow(browser, owner) {
   await button(frame, "ระงับบัญชี").click();
   await button(frame.getByRole("dialog"), "ยืนยัน").click();
   await frame.getByRole("dialog").waitFor({ state: "hidden" });
-  assert.ok((await owner.query("select archived_at from users where org_id=$1 and subject=$2", [org_id, "limited"])).rows[0].archived_at);
-  console.log("PASS mobile administrator disables another user without deleting history");
+  assert.ok(
+    (
+      await owner.query(
+        "select archived_at from users where org_id=$1 and subject=$2",
+        [org_id, "limited"],
+      )
+    ).rows[0].archived_at,
+  );
+  console.log(
+    "PASS mobile administrator disables another user without deleting history",
+  );
 }
 
 async function boundaries(owner, org_id, branch, category_id) {

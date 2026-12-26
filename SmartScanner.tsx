@@ -1,0 +1,662 @@
+import { createScanGate } from "./scanGate";
+import { useRef, useState } from "react";
+import {
+  CameraView,
+  useCameraPermissions,
+  type BarcodeType,
+} from "expo-camera";
+import { randomUUID } from "expo-crypto";
+import {
+  Image,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  Vibration,
+  View,
+} from "react-native";
+import { type Branch, type Category, type Session } from "./api";
+
+type Row = Record<string, string>;
+type Result = {
+  found: boolean;
+  barcode: string;
+  product?: Row;
+  stock?: Row[];
+  stock_truncated?: boolean;
+  prices_visible?: boolean;
+  units?: Row[];
+  prices?: Row[];
+  attributes?: Row[];
+  images?: Row[];
+};
+type Side = "front" | "back" | "side";
+const types: BarcodeType[] = [
+  "ean13",
+  "ean8",
+  "upc_a",
+  "upc_e",
+  "code128",
+  "code39",
+  "qr",
+  "datamatrix",
+];
+const labels: Record<string, string> = {
+  brand: "แบรนด์",
+  manufacturer: "ผู้ผลิต",
+  country_of_origin: "ประเทศผู้ผลิต",
+  package_size: "ขนาดบรรจุ",
+  ingredients: "ส่วนประกอบบนฉลาก",
+  usage: "วิธีใช้บนฉลาก",
+  warnings: "คำเตือนบนฉลาก",
+};
+const sides: Side[] = ["front", "back", "side"];
+const sideNames = { front: "ด้านหน้า", back: "ด้านหลัง", side: "ด้านข้าง" };
+function Btn({
+  label,
+  action,
+  disabled = false,
+}: {
+  label: string;
+  action: () => void;
+  disabled?: boolean;
+}) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      style={[s.button, disabled && { opacity: 0.5 }]}
+      onPress={action}
+    >
+      <Text style={s.white}>{label}</Text>
+    </Pressable>
+  );
+}
+function Input({
+  label,
+  value,
+  change,
+  limit = 160,
+}: {
+  label: string;
+  value: string;
+  change: (v: string) => void;
+  limit?: number;
+}) {
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={s.text}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        style={s.input}
+        value={value}
+        onChangeText={change}
+        autoCorrect={false}
+        autoCapitalize="none"
+        maxLength={limit}
+      />
+    </View>
+  );
+}
+export default function SmartScanner({
+  session,
+  branch,
+  close,
+}: {
+  session: Session;
+  branch: Branch;
+  close: () => void;
+}) {
+  const [permission, ask] = useCameraPermissions();
+  const [camera, setCamera] = useState(false),
+    [torch, setTorch] = useState(false),
+    [continuous, setContinuous] = useState(false);
+  const [code, setCode] = useState(""),
+    [type, setType] = useState("manual"),
+    [result, setResult] = useState<Result>();
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState(""),
+    [register, setRegister] = useState(false);
+  const [cats, setCats] = useState<Category[]>([]),
+    [category, setCategory] = useState("");
+  const [sku, setSku] = useState(""),
+    [name, setName] = useState(""),
+    [unit, setUnit] = useState(""),
+    [medicine, setMedicine] = useState(false);
+  const [meta, setMeta] = useState<Record<string, string>>({}),
+    [photos, setPhotos] = useState<Partial<Record<Side, string>>>({});
+  const [side, setSide] = useState<Side>(),
+    [ready, setReady] = useState(false),
+    [pictureSize, setPictureSize] = useState<string>(),
+    [history, setHistory] = useState<string[]>([]);
+  const [review, setReview] = useState(false);
+  const [suggestions, setSuggestions] =
+    useState<Record<string, string | null>>();
+  const ref = useRef<CameraView>(null),
+    lock = useRef(false),
+    gate = useRef(createScanGate()),
+    retry = useRef({ body: "", key: "" });
+  const canCreate = session.permissions.some(
+    (p) => p === "*" || p === "catalog",
+  );
+  async function run(task: () => Promise<void>) {
+    if (lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await task();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "ทำรายการไม่สำเร็จ");
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  async function lookup(raw: string, kind: string, scanned = false) {
+    const barcode = raw.trim();
+    if (!barcode || lock.current || (scanned && !gate.current.accept(barcode)))
+      return;
+    setCode(barcode);
+    setType(kind);
+    setResult(undefined);
+    setRegister(false);
+    if (!continuous) setCamera(false);
+    if (scanned) Vibration.vibrate(80);
+    await run(async () => {
+      const next = (await session.management(
+        branch.branch_id,
+        "products/scan",
+        "GET",
+        { barcode, type: kind },
+        randomUUID(),
+      )) as Result;
+      setResult(next);
+      setHistory((h) =>
+        [barcode + " · " + (next.product?.name ?? "ไม่พบสินค้า"), ...h].slice(
+          0,
+          25,
+        ),
+      );
+      if (!next.found) setCamera(false);
+    });
+  }
+  async function openCamera(photo?: Side) {
+    if (lock.current) return;
+    try {
+      const granted = permission?.granted || (await ask()).granted;
+      if (!granted) {
+        setError("ไม่ได้รับสิทธิ์กล้อง กรุณาเปิดใน Settings หรือกรอกบาร์โค้ดเอง");
+        return;
+      }
+      setError("");
+      setSide(photo);
+      setReady(false);
+      gate.current.reset();
+      setPictureSize(undefined);
+      setCamera(true);
+    } catch {
+      setError("เปิดกล้องไม่ได้");
+    }
+  }
+  function capture() {
+    void run(async () => {
+      if (!side || !ref.current || !ready) return;
+      const pic = await ref.current.takePictureAsync({
+        quality: 0.12,
+        base64: true,
+      });
+      if (!pic?.base64 || pic.base64.length > 25000)
+        throw Error("รูปใหญ่เกินกำหนด ลองถ่ายใหม่หรือเลือกความละเอียดต่ำ");
+      setPhotos((p) => ({ ...p, [side]: pic.base64 }));
+      setSuggestions(undefined);
+      setCamera(false);
+      setSide(undefined);
+      setReview(false);
+    });
+  }
+  function begin() {
+    void run(async () => {
+      setCamera(false);
+      setCats(await session.categories(branch.branch_id));
+      setCategory("");
+      setSku(code);
+      setName("");
+      setUnit("");
+      setMedicine(false);
+      setMeta({});
+      setPhotos({});
+      setSuggestions(undefined);
+      setReview(false);
+      setRegister(true);
+    });
+  }
+  function recognize() {
+    void run(async () => {
+      const payload = {
+        photos: Object.entries(photos)
+          .filter(([, jpeg]) => !!jpeg)
+          .map(([side, jpeg]) => ({ side, jpeg })),
+      };
+      const reply = (await session.management(
+        branch.branch_id,
+        "products/recognize",
+        "POST",
+        payload,
+        randomUUID(),
+      )) as { suggestions: Record<string, string | null> };
+      setSuggestions(reply.suggestions);
+      setReview(false);
+    });
+  }
+  function save() {
+    void run(async () => {
+      const body = {
+        barcode: code,
+        type,
+        sku: sku.trim(),
+        name: name.trim(),
+        base_unit: unit.trim(),
+        category_id: category,
+        medicine,
+        metadata: Object.fromEntries(
+          Object.entries(meta)
+            .filter(([, v]) => v.trim())
+            .map(([k, v]) => [k, v.trim()]),
+        ),
+        photos: Object.entries(photos)
+          .filter(([, jpeg]) => !!jpeg)
+          .map(([side, jpeg]) => ({ side, jpeg })),
+      };
+      const fingerprint = JSON.stringify(body);
+      if (retry.current.body !== fingerprint)
+        retry.current = { body: fingerprint, key: randomUUID() };
+      await session.management(
+        branch.branch_id,
+        "products/scan-register",
+        "POST",
+        body,
+        retry.current.key,
+      );
+      setRegister(false);
+      setResult(undefined);
+      const next = (await session.management(
+        branch.branch_id,
+        "products/scan",
+        "GET",
+        { barcode: code, type },
+        randomUUID(),
+      )) as Result;
+      setResult(next);
+    });
+  }
+  return (
+    <ScrollView
+      keyboardShouldPersistTaps="handled"
+      contentContainerStyle={s.page}
+    >
+      <Btn label="‹ กลับเมนู" action={close} disabled={busy} />
+      <Text style={s.title}>สแกนสินค้า</Text>
+      <Text style={s.text}>
+        {branch.code} · {branch.name}
+      </Text>
+      {!!error && (
+        <Text accessibilityRole="alert" style={{ color: "#a32b21" }}>
+          {error}
+        </Text>
+      )}
+      {busy && <Text style={s.text}>กำลังดำเนินการ…</Text>}
+      {camera && (
+        <View style={{ gap: 8 }}>
+          <CameraView
+            ref={ref}
+            style={{ height: 300 }}
+            facing="back"
+            enableTorch={torch}
+            onCameraReady={() => {
+              setReady(true);
+              if (side)
+                void ref.current
+                  ?.getAvailablePictureSizesAsync()
+                  .then((sizes) => {
+                    const rank = (v: string) =>
+                      v
+                        .split("x")
+                        .map(Number)
+                        .reduce((a, b) => a * b, 1);
+                    setPictureSize(
+                      [...sizes]
+                        .sort((a, b) => rank(a) - rank(b))
+                        .find((v) => rank(v) >= 300000) ?? sizes[0],
+                    );
+                  })
+                  .catch(() => {});
+            }}
+            pictureSize={pictureSize}
+            barcodeScannerSettings={{ barcodeTypes: types }}
+            onBarcodeScanned={
+              side || busy
+                ? undefined
+                : ({ data, type }) => void lookup(data, type, true)
+            }
+            onMountError={() => {
+              setCamera(false);
+              setError("เปิดกล้องไม่สำเร็จ");
+            }}
+          />
+          <Btn
+            label={torch ? "ปิดไฟฉาย" : "เปิดไฟฉาย"}
+            action={() => setTorch(!torch)}
+          />
+          {side && (
+            <Btn
+              label={"ถ่ายรูป " + sideNames[side]}
+              action={capture}
+              disabled={!ready || busy}
+            />
+          )}
+          <Btn
+            label="ปิดกล้อง"
+            action={() => {
+              setCamera(false);
+              setSide(undefined);
+            }}
+            disabled={busy}
+          />
+        </View>
+      )}
+      {!register && (
+        <>
+          <View style={s.row}>
+            <Text style={s.text}>สแกนต่อเนื่อง (ต่างบาร์โค้ด)</Text>
+            <Switch value={continuous} onValueChange={setContinuous} />
+          </View>
+          {!camera && (
+            <Btn
+              label="เปิดกล้องสแกน"
+              action={() => void openCamera()}
+              disabled={busy}
+            />
+          )}
+          <Input
+            label="กรอกบาร์โค้ด"
+            value={code}
+            change={(v) => {
+              setCode(v);
+              setResult(undefined);
+            }}
+          />
+          <Btn
+            label="ค้นหาบาร์โค้ด"
+            action={() => void lookup(code, "manual")}
+            disabled={busy || !code.trim()}
+          />
+          {result && !result.found && (
+            <View style={s.card}>
+              <Text style={s.title}>ไม่พบสินค้า</Text>
+              <Text>{result.barcode}</Text>
+              {canCreate && (
+                <Btn label="ลงทะเบียนสินค้าใหม่" action={begin} disabled={busy} />
+              )}
+            </View>
+          )}
+          {result?.found && (
+            <View style={s.card}>
+              <Text style={s.title}>{result.product?.name}</Text>
+              <Text>
+                {result.barcode} · {result.product?.unit} ×{" "}
+                {result.product?.factor}
+              </Text>
+              <Text>SKU: {result.product?.sku}</Text>
+              {result.attributes?.map((a) => (
+                <Text key={a.attribute}>
+                  {labels[a.attribute] ?? a.attribute}: {a.value}
+                </Text>
+              ))}
+              {result.images
+                ?.filter((i) =>
+                  /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(i.uri),
+                )
+                .map((i) => (
+                  <Image
+                    key={i.id}
+                    source={{ uri: i.uri }}
+                    style={{ width: "100%", height: 160 }}
+                    resizeMode="contain"
+                  />
+                ))}
+              <Text style={s.heading}>หน่วยและบาร์โค้ด</Text>
+              {result.units?.map((u, i) => (
+                <Text key={i}>
+                  {u.unit} × {u.factor} · {u.barcode ?? "—"}
+                </Text>
+              ))}
+              <Text style={s.heading}>ราคาปัจจุบัน (THB)</Text>
+              {result.prices?.length ? (
+                result.prices.map((p, i) => (
+                  <Text key={i}>
+                    {p.code} ·{" "}
+                    {result.units?.find((u) => u.id === p.unit_id)?.unit} ·{" "}
+                    {p.price}
+                  </Text>
+                ))
+              ) : (
+                <Text>
+                  {result.prices_visible ? "ยังไม่ได้กำหนดราคา" : "ไม่มีสิทธิ์ดูราคา"}
+                </Text>
+              )}
+              <Text style={s.heading}>สต็อกในสาขานี้ (หน่วยฐาน)</Text>
+              {result.stock?.length ? (
+                result.stock.map((r, i) => (
+                  <Text key={i}>
+                    {r.warehouse} · LOT {r.lot} · หมดอายุ{" "}
+                    {r.expires_on ?? "ไม่ทราบ"} · คงเหลือ {r.on_hand} · พร้อมใช้{" "}
+                    {r.available}
+                    {r.recalled ? " · เรียกคืน" : ""}
+                  </Text>
+                ))
+              ) : (
+                <Text>ไม่มีรายการสต็อกในสาขานี้</Text>
+              )}
+              {result.stock_truncated && (
+                <Text>แสดง 200 รายการแรก กรุณาเปิดเมนูคลังเพื่อดูทั้งหมด</Text>
+              )}
+            </View>
+          )}
+          {history.length > 0 && (
+            <View style={s.card}>
+              <Text style={s.heading}>ประวัติรอบนี้</Text>
+              {history.map((h, i) => (
+                <Text key={i}>{h}</Text>
+              ))}
+            </View>
+          )}
+        </>
+      )}
+      {register && (
+        <View style={s.card}>
+          <Text style={s.title}>ลงทะเบียนสินค้า</Text>
+          <Text>บาร์โค้ด: {code}</Text>
+          <Input
+            label="SKU"
+            value={sku}
+            change={(v) => {
+              setSku(v);
+              setReview(false);
+            }}
+          />
+          <Input
+            label="ชื่อสินค้า"
+            value={name}
+            change={(v) => {
+              setName(v);
+              setReview(false);
+            }}
+          />
+          <Input
+            label="หน่วยฐาน"
+            value={unit}
+            change={(v) => {
+              setUnit(v);
+              setReview(false);
+            }}
+          />
+          <Text style={s.heading}>หมวดหมู่ (เลือกเอง)</Text>
+          {cats.map((c) => (
+            <Btn
+              key={c.id}
+              label={(category === c.id ? "✓ " : "") + c.name}
+              action={() => {
+                setCategory(c.id);
+                setReview(false);
+              }}
+            />
+          ))}
+          <View style={s.row}>
+            <Text>เป็นยา (ผู้มีหน้าที่ตรวจสอบ)</Text>
+            <Switch
+              value={medicine}
+              disabled={
+                !session.permissions.some((p) => p === "*" || p === "pharmacy")
+              }
+              onValueChange={(v) => {
+                setMedicine(v);
+                setReview(false);
+              }}
+            />
+          </View>
+          {Object.entries(labels).map(([k, label]) => (
+            <Input
+              key={k}
+              label={label}
+              value={meta[k] ?? ""}
+              change={(v) => {
+                setMeta((m) => ({ ...m, [k]: v }));
+                setReview(false);
+              }}
+              limit={
+                ["ingredients", "usage", "warnings"].includes(k) ? 2000 : 160
+              }
+            />
+          ))}
+          {sides.map((p) => (
+            <View key={p} style={{ gap: 6 }}>
+              {photos[p] && (
+                <Image
+                  source={{ uri: "data:image/jpeg;base64," + photos[p] }}
+                  style={{ height: 130, width: "100%" }}
+                  resizeMode="contain"
+                />
+              )}
+              <Btn
+                label={"ถ่ายรูป " + sideNames[p]}
+                action={() => void openCamera(p)}
+                disabled={busy}
+              />
+              {photos[p] && (
+                <Btn
+                  label="ลบรูป"
+                  action={() => {
+                    setPhotos((m) => ({ ...m, [p]: undefined }));
+                    setSuggestions(undefined);
+                    setReview(false);
+                  }}
+                />
+              )}
+            </View>
+          ))}
+          <Btn
+            label="ส่งรูปฉลากไปยัง AI เพื่อแนะนำข้อมูล (ไม่บันทึกอัตโนมัติ)"
+            action={recognize}
+            disabled={busy || !Object.values(photos).some(Boolean)}
+          />
+          {suggestions && (
+            <View style={{ gap: 8 }}>
+              <Text style={s.heading}>ผลอ่านฉลากโดย AI — ต้องตรวจเอง</Text>
+              {Object.entries(suggestions).map(([k, v]) => (
+                <Text key={k}>
+                  {labels[k] ?? k}: {v ?? "ไม่ทราบ"}
+                </Text>
+              ))}
+              <Btn
+                label="นำเฉพาะชื่อและรายละเอียดฉลากไปแก้ไข"
+                action={() => {
+                  if (suggestions.name && !name)
+                    setName(suggestions.name.slice(0, 160));
+                  setMeta((m) => ({
+                    ...Object.fromEntries(
+                      Object.entries(suggestions)
+                        .filter(([k, v]) => k in labels && !!v)
+                        .map(([k, v]) => [
+                          k,
+                          v!.slice(
+                            0,
+                            ["ingredients", "usage", "warnings"].includes(k)
+                              ? 2000
+                              : 160,
+                          ),
+                        ]),
+                    ),
+                    ...m,
+                  }));
+                  setReview(false);
+                }}
+              />
+            </View>
+          )}
+          <Text>LOT และวันหมดอายุให้บันทึกตอนรับสินค้า ไม่ใช่ข้อมูลสินค้าหลัก</Text>
+          <View style={s.row}>
+            <Text style={{ flex: 1 }}>ตรวจสอบข้อมูลจากฉลากและหมวดหมู่แล้ว</Text>
+            <Switch value={review} onValueChange={setReview} />
+          </View>
+          <Btn
+            label="บันทึกสินค้า"
+            action={save}
+            disabled={
+              busy ||
+              !review ||
+              !sku.trim() ||
+              !name.trim() ||
+              !unit.trim() ||
+              !category
+            }
+          />
+          <Btn
+            label="ยกเลิก"
+            action={() => {
+              setRegister(false);
+              setCamera(false);
+              setSide(undefined);
+            }}
+            disabled={busy}
+          />
+        </View>
+      )}
+    </ScrollView>
+  );
+}
+const s = StyleSheet.create({
+  page: { padding: 16, gap: 14, paddingBottom: 50 },
+  title: { fontSize: 24, fontWeight: "700", color: "#103634" },
+  heading: { fontWeight: "700", color: "#075e57" },
+  text: { color: "#103634" },
+  white: { color: "white", fontWeight: "700", textAlign: "center" },
+  button: { backgroundColor: "#075e57", padding: 14, borderRadius: 10 },
+  input: {
+    backgroundColor: "white",
+    borderColor: "#a4beb7",
+    borderWidth: 1,
+    padding: 12,
+    borderRadius: 8,
+    color: "#103634",
+  },
+  card: { padding: 14, borderRadius: 12, backgroundColor: "white", gap: 10 },
+  row: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+});

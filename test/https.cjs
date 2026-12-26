@@ -64,6 +64,32 @@ async function verify() {
     const workspace = await call("workspace");
     assert.equal(workspace.status, 200);
     assert.equal((await call("admin/employees")).status, 200);
+    const barcode = "4066447835229";
+    const lookup = await call("products/scan?type=ean13&barcode=" + barcode);
+    assert.equal(lookup.status, 200);
+    assert.equal(lookup.data.found, false);
+    const category = (await call("categories")).data[0];
+    const registered = await call("products/scan-register", "POST", {
+      name: "Mivolis Narbenpflege",
+      sku: "TLS-MIVOLIS",
+      base_unit: "tube",
+      category_id: category.id,
+      barcode,
+      type: "ean13",
+    });
+    assert.equal(registered.status, 201);
+    assert.equal(
+      (await call("products/scan?type=ean13&barcode=" + barcode)).data.product
+        .id,
+      registered.data.id,
+    );
+    assert.equal(
+      (await call("products/recognize", "POST", { photos: [] })).status,
+      400,
+    );
+    console.log(
+      "PASS HTTPS smart scan, registration and recognition route validation",
+    );
     assert.equal(
       (
         await call(

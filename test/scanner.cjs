@@ -1,0 +1,12 @@
+const assert=require("node:assert/strict");
+const {createScanGate}=require("../scanGate.ts");
+const gate=createScanGate();
+assert.equal(gate.accept("4066447835229",100),true);
+assert.equal(gate.accept("4066447835229",150),false);
+assert.equal(gate.accept("012345678905",160),true);
+assert.equal(gate.accept("4066447835229",170),false);
+assert.equal(gate.accept("4066447835229",2200),true);
+assert.equal(gate.accept("4066447835229",5000),false);
+gate.reset();
+assert.equal(gate.accept("4066447835229",5001),true);
+console.log("PASS camera event gate: identical and alternating duplicate suppression, reset");

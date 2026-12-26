@@ -14,7 +14,8 @@
     "build": "npm run management && expo export --platform ios --output-dir dist-ios --max-workers 2",
     "lint": "node ../frontend/node_modules/eslint/bin/eslint.js *.tsx *.ts",
     "matrix": "node matrix.mjs",
-    "test:https": "node test/https.cjs"
+    "test:https": "node test/https.cjs",
+    "test:scanner": "node test/scanner.cjs"
   },
   "dependencies": {
     "@expo/metro-runtime": "~58.0.19",

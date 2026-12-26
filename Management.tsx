@@ -1,5 +1,13 @@
 import { useRef, useState } from "react";
-import { Alert, Modal, Pressable, Text, TextInput, View } from "react-native";
+import {
+  Alert,
+  Modal,
+  Pressable,
+  Text,
+  TextInput,
+  Vibration,
+  View,
+} from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { ApiError, type Branch, type Session } from "./api";
@@ -32,11 +40,13 @@ export default function Management({
   const [scanning, scan] = useState(false);
   const [manual, setManual] = useState("");
   const [note, setNote] = useState("");
+  const [torch, setTorch] = useState(false);
   const pending = useRef<((value: string) => void) | null>(null);
   const wholesale = useRef(new Set<string>());
   function finish(code = "") {
     const done = pending.current;
     pending.current = null;
+    setTorch(false);
     show(false);
     scan(false);
     done?.(code.trim());
@@ -65,7 +75,13 @@ export default function Management({
           value = {
             me: session.profile,
             selected: branch.branch_id,
-            initial: bundle.modules.some(({ path, scope }) => path === initialModule && session.permissions.some((p) => p === "*" || p === scope)) ? initialModule : "",
+            initial: bundle.modules.some(
+              ({ path, scope }) =>
+                path === initialModule &&
+                session.permissions.some((p) => p === "*" || p === scope),
+            )
+              ? initialModule
+              : "",
           };
           break;
         case "exit":
@@ -94,10 +110,15 @@ export default function Management({
           break;
         case "api": {
           if (
-            typeof path !== "string" || typeof method !== "string" ||
+            typeof path !== "string" ||
+            typeof method !== "string" ||
             !routes.has(method + " " + path) ||
-            (data !== undefined && (data === null || typeof data !== "object" || Array.isArray(data))) ||
-            (method !== "GET" && (typeof key !== "string" || !/^[\w.-]{8,100}$/.test(key))) ||
+            (data !== undefined &&
+              (data === null ||
+                typeof data !== "object" ||
+                Array.isArray(data))) ||
+            (method !== "GET" &&
+              (typeof key !== "string" || !/^[\w.-]{8,100}$/.test(key))) ||
             (/^(auth|health)\//.test(path) &&
               !["auth/password", "auth/logout"].includes(path)) ||
             (path === "pos/validate" && data?.wholesale !== true) ||
@@ -114,7 +135,11 @@ export default function Management({
           )) as { id?: string; sale?: { id: string; wholesale_id?: string } };
           if (path === "wholesale/orders" && method === "POST" && result?.id)
             wholesale.current.add(result.id);
-          if (path === "pos/receipt" && result?.sale?.wholesale_id && typeof result.sale.id === "string")
+          if (
+            path === "pos/receipt" &&
+            result?.sale?.wholesale_id &&
+            typeof result.sale.id === "string"
+          )
             wholesale.current.add(result.sale.id);
           value = result;
           break;
@@ -157,6 +182,7 @@ export default function Management({
             <CameraView
               style={{ flex: 1 }}
               facing="back"
+              enableTorch={torch}
               barcodeScannerSettings={{
                 barcodeTypes: [
                   "ean13",
@@ -168,9 +194,16 @@ export default function Management({
                   "itf14",
                   "codabar",
                   "code93",
+                  "qr",
+                  "datamatrix",
                 ],
               }}
-              onBarcodeScanned={({ data }) => finish(data)}
+              onBarcodeScanned={({ data }) => {
+                if (pending.current) {
+                  Vibration.vibrate(80);
+                  finish(data);
+                }
+              }}
               onMountError={() => {
                 scan(false);
                 Alert.alert(
@@ -181,13 +214,78 @@ export default function Management({
             />
           )}
           <View style={{ padding: 20, gap: 12 }}>
-            {!scanning && <Pressable accessibilityRole="button" onPress={() => void openCamera()} style={{ backgroundColor: "#087e73", padding: 14, borderRadius: 10 }}>
-              <Text style={{ color: "white", textAlign: "center", fontWeight: "600" }}>เปิดกล้องสแกนบาร์โค้ด</Text>
-            </Pressable>}
-            {!!note && <Text accessibilityRole="alert" style={{ color: "white" }}>{note}</Text>}
-            <TextInput accessibilityLabel="รหัสบาร์โค้ดด้วยตนเอง" placeholder="หรือกรอกรหัสบาร์โค้ด" value={manual} onChangeText={setManual} autoCapitalize="none" autoCorrect={false} maxLength={160} style={{ backgroundColor: "white", color: "#103634", borderRadius: 10, padding: 14, fontSize: 16 }} />
-            <Pressable accessibilityRole="button" disabled={!manual.trim()} onPress={() => finish(manual)} style={{ backgroundColor: "#087e73", opacity: manual.trim() ? 1 : 0.45, padding: 14, borderRadius: 10 }}>
-              <Text style={{ color: "white", textAlign: "center", fontWeight: "600" }}>ใช้รหัสนี้</Text>
+            {scanning && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setTorch(!torch)}
+              >
+                <Text style={{ color: "white", padding: 12 }}>
+                  {torch ? "ปิดไฟฉาย" : "เปิดไฟฉาย"}
+                </Text>
+              </Pressable>
+            )}
+            {!scanning && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => void openCamera()}
+                style={{
+                  backgroundColor: "#087e73",
+                  padding: 14,
+                  borderRadius: 10,
+                }}
+              >
+                <Text
+                  style={{
+                    color: "white",
+                    textAlign: "center",
+                    fontWeight: "600",
+                  }}
+                >
+                  เปิดกล้องสแกนบาร์โค้ด
+                </Text>
+              </Pressable>
+            )}
+            {!!note && (
+              <Text accessibilityRole="alert" style={{ color: "white" }}>
+                {note}
+              </Text>
+            )}
+            <TextInput
+              accessibilityLabel="รหัสบาร์โค้ดด้วยตนเอง"
+              placeholder="หรือกรอกรหัสบาร์โค้ด"
+              value={manual}
+              onChangeText={setManual}
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={160}
+              style={{
+                backgroundColor: "white",
+                color: "#103634",
+                borderRadius: 10,
+                padding: 14,
+                fontSize: 16,
+              }}
+            />
+            <Pressable
+              accessibilityRole="button"
+              disabled={!manual.trim()}
+              onPress={() => finish(manual)}
+              style={{
+                backgroundColor: "#087e73",
+                opacity: manual.trim() ? 1 : 0.45,
+                padding: 14,
+                borderRadius: 10,
+              }}
+            >
+              <Text
+                style={{
+                  color: "white",
+                  textAlign: "center",
+                  fontWeight: "600",
+                }}
+              >
+                ใช้รหัสนี้
+              </Text>
             </Pressable>
           </View>
           <Pressable accessibilityRole="button" onPress={() => finish()}>

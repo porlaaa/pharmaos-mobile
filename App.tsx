@@ -1,3 +1,4 @@
+import SmartScanner from "./SmartScanner";
 import Management from "./Management";
 import bundle from "./management.json";
 import { useRef, useState } from "react";
@@ -101,6 +102,7 @@ export default function App() {
   const [subject, setSubject] = useState("");
   const [password, setPassword] = useState("");
   const [session, setSession] = useState<Session>();
+  const [smart, setSmart] = useState(false);
   const [manage, openManagement] = useState(false);
   const [initialModule, selectModule] = useState("");
   const [branch, setBranch] = useState<Branch>();
@@ -203,6 +205,21 @@ export default function App() {
       top();
     });
   }
+  if (smart && session && branch)
+    return (
+      <SafeAreaProvider>
+        <SafeAreaView style={s.root}>
+          <SmartScanner
+            session={session}
+            branch={branch}
+            close={() => {
+              setSmart(false);
+              if (canRead) void run(() => search("", branch));
+            }}
+          />
+        </SafeAreaView>
+      </SafeAreaProvider>
+    );
   if (manage && session && branch)
     return (
       <SafeAreaProvider>
@@ -325,16 +342,21 @@ export default function App() {
                       // The native launcher is still usable if the optional
                       // quick catalog query fails or the network is slow.
                       setBranch(b);
-                      if (canRead)
-                        void run(() => search("", b));
+                      if (canRead) void run(() => search("", b));
                     }}
                   />
                 ))}
-                <Button light label="รีเฟรชสิทธิ์และสาขา" onPress={() => void run(async () => {
-                  const profile = await session.refreshProfile();
-                  setSession({ ...session, ...profile, profile });
-                  setNotice("อัปเดตสิทธิ์และสาขาแล้ว");
-                })} />
+                <Button
+                  light
+                  label="รีเฟรชสิทธิ์และสาขา"
+                  onPress={() =>
+                    void run(async () => {
+                      const profile = await session.refreshProfile();
+                      setSession({ ...session, ...profile, profile });
+                      setNotice("อัปเดตสิทธิ์และสาขาแล้ว");
+                    })
+                  }
+                />
               </>
             ) : draft ? (
               <View style={s.card}>
@@ -407,62 +429,79 @@ export default function App() {
                   onPress={() => launch("")}
                   disabled={!canRead}
                 />
-                {!canRead && <Text style={s.error}>บัญชีนี้ไม่มีสิทธิ์ read ที่ Web ต้องใช้สำหรับเปิดพื้นที่ทำงาน กรุณาติดต่อผู้ดูแลระบบ</Text>}
+                {!canRead && (
+                  <Text style={s.error}>
+                    บัญชีนี้ไม่มีสิทธิ์ read ที่ Web ต้องใช้สำหรับเปิดพื้นที่ทำงาน กรุณาติดต่อผู้ดูแลระบบ
+                  </Text>
+                )}
                 <View style={s.moduleGrid}>
                   {modules.map(({ path, label }) => (
-                    <Pressable key={path} accessibilityRole="button" accessibilityLabel={"เปิดโมดูล " + label} disabled={!canRead} onPress={() => launch(path)} style={s.moduleCard}>
+                    <Pressable
+                      key={path}
+                      accessibilityRole="button"
+                      accessibilityLabel={"เปิดโมดูล " + label}
+                      disabled={!canRead}
+                      onPress={() => launch(path)}
+                      style={s.moduleCard}
+                    >
                       <Text style={s.name}>{label}</Text>
                       <Text style={s.caption}>เปิด ›</Text>
                     </Pressable>
                   ))}
                 </View>
-                {canRead && <>
-                <Text style={s.title}>ค้นหาสินค้าด่วน</Text>
-                <Field
-                  label="ค้นหาชื่อสินค้า สารสำคัญ หรือ SKU"
-                  value={query}
-                  change={setQuery}
-                  submit={refresh}
-                />
-                <View style={s.wrap}>
-                  <Button label="ค้นหา" onPress={refresh} />
-                  <Button light label="รีเฟรช" onPress={refresh} />
-                  {canCreate && (
+                {canRead && (
+                  <>
                     <Button
-                      label="+ เพิ่มสินค้า"
-                      onPress={() =>
-                        run(async () => {
-                          const list = await session.categories(
-                            branch.branch_id,
-                          );
-                          if (!list.length)
-                            throw new Error("กรุณาเพิ่มหมวดหมู่ในระบบก่อน");
-                          setCategories(list);
-                          setDraft(blank);
-                          top();
-                        })
-                      }
+                      label="สแกนสินค้าอัจฉริยะ"
+                      onPress={() => setSmart(true)}
                     />
-                  )}
-                </View>
-                {!rows.length && <Text style={s.caption}>ไม่พบสินค้า</Text>}
-                {rows.map((p) => (
-                  <View key={p.id} style={s.item}>
-                    <Text style={s.name}>{p.name}</Text>
-                    <Text style={s.caption}>
-                      {p.sku} · {p.base_unit}
-                      {p.medicine ? "  ·  ยา" : ""}
-                    </Text>
-                  </View>
-                ))}
-                {hasMore && (
-                  <Button
-                    light
-                    label="โหลดเพิ่ม"
-                    onPress={() => run(() => search(applied, branch, true))}
-                  />
+                    <Text style={s.title}>ค้นหาสินค้าด่วน</Text>
+                    <Field
+                      label="ค้นหาชื่อสินค้า สารสำคัญ หรือ SKU"
+                      value={query}
+                      change={setQuery}
+                      submit={refresh}
+                    />
+                    <View style={s.wrap}>
+                      <Button label="ค้นหา" onPress={refresh} />
+                      <Button light label="รีเฟรช" onPress={refresh} />
+                      {canCreate && (
+                        <Button
+                          label="+ เพิ่มสินค้า"
+                          onPress={() =>
+                            run(async () => {
+                              const list = await session.categories(
+                                branch.branch_id,
+                              );
+                              if (!list.length)
+                                throw new Error("กรุณาเพิ่มหมวดหมู่ในระบบก่อน");
+                              setCategories(list);
+                              setDraft(blank);
+                              top();
+                            })
+                          }
+                        />
+                      )}
+                    </View>
+                    {!rows.length && <Text style={s.caption}>ไม่พบสินค้า</Text>}
+                    {rows.map((p) => (
+                      <View key={p.id} style={s.item}>
+                        <Text style={s.name}>{p.name}</Text>
+                        <Text style={s.caption}>
+                          {p.sku} · {p.base_unit}
+                          {p.medicine ? "  ·  ยา" : ""}
+                        </Text>
+                      </View>
+                    ))}
+                    {hasMore && (
+                      <Button
+                        light
+                        label="โหลดเพิ่ม"
+                        onPress={() => run(() => search(applied, branch, true))}
+                      />
+                    )}
+                  </>
                 )}
-                </>}
               </>
             )}
           </View>
@@ -491,7 +530,18 @@ const s = StyleSheet.create({
   },
   wrap: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
   moduleGrid: { flexDirection: "row", flexWrap: "wrap", gap: 10 },
-  moduleCard: { flexBasis: "46%", flexGrow: 1, minHeight: 76, backgroundColor: "white", borderRadius: 12, padding: 12, justifyContent: "space-between", gap: 6, borderWidth: 1, borderColor: "#dceeea" },
+  moduleCard: {
+    flexBasis: "46%",
+    flexGrow: 1,
+    minHeight: 76,
+    backgroundColor: "white",
+    borderRadius: 12,
+    padding: 12,
+    justifyContent: "space-between",
+    gap: 6,
+    borderWidth: 1,
+    borderColor: "#dceeea",
+  },
   stack: { gap: 13 },
   title: { fontSize: 27, fontWeight: "700", color: "#103634" },
   card: { backgroundColor: "white", padding: 18, gap: 16, borderRadius: 18 },
