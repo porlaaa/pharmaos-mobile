@@ -1,5 +1,5 @@
 import { createScanGate } from "./scanGate";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   CameraView,
   useCameraPermissions,
@@ -17,7 +17,13 @@ import {
   Vibration,
   View,
 } from "react-native";
-import { type Branch, type Category, type Session } from "./api";
+import {
+  ApiError,
+  sessionEnded,
+  type Branch,
+  type Category,
+  type Session,
+} from "./api";
 
 type Row = Record<string, string>;
 type Result = {
@@ -58,16 +64,22 @@ function Btn({
   label,
   action,
   disabled = false,
+  danger = false,
 }: {
   label: string;
   action: () => void;
   disabled?: boolean;
+  danger?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       disabled={disabled}
-      style={[s.button, disabled && { opacity: 0.5 }]}
+      style={[
+        s.button,
+        danger && { backgroundColor: "#a32b21" },
+        disabled && { opacity: 0.5 },
+      ]}
       onPress={action}
     >
       <Text style={s.white}>{label}</Text>
@@ -104,10 +116,12 @@ export default function SmartScanner({
   session,
   branch,
   close,
+  exit,
 }: {
   session: Session;
   branch: Branch;
   close: () => void;
+  exit: (reason: string) => void;
 }) {
   const [permission, ask] = useCameraPermissions();
   const [camera, setCamera] = useState(false),
@@ -132,12 +146,33 @@ export default function SmartScanner({
     [pictureSize, setPictureSize] = useState<string>(),
     [history, setHistory] = useState<string[]>([]);
   const [review, setReview] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const [suggestions, setSuggestions] =
     useState<Record<string, string | null>>();
   const ref = useRef<CameraView>(null),
     lock = useRef(false),
     gate = useRef(createScanGate()),
-    retry = useRef({ body: "", key: "" });
+    retry = useRef({ body: "", key: "" }),
+    scroll = useRef<React.ComponentRef<typeof ScrollView>>(null),
+    mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Messages and the camera are at the top. The registration form is longer
+  // than the screen, so its lower buttons would seem to do nothing.
+  const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
+  // The form replaces the scan controls, so both are read from the start.
+  useEffect(() => top(), [register]);
+  const unsaved =
+    register &&
+    (sku !== code ||
+      !!category ||
+      medicine ||
+      [name, unit, ...Object.values(meta)].some((v) => v.trim()) ||
+      Object.values(photos).some(Boolean));
   const canCreate = session.permissions.some(
     (p) => p === "*" || p === "catalog",
   );
@@ -149,7 +184,13 @@ export default function SmartScanner({
     try {
       await task();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        // A request can outlive this screen. It must not end a later session.
+        if (mounted.current) exit(sessionEnded);
+        return;
+      }
       setError(e instanceof Error ? e.message : "ทำรายการไม่สำเร็จ");
+      top();
     } finally {
       lock.current = false;
       setBusy(false);
@@ -199,6 +240,8 @@ export default function SmartScanner({
       setCamera(true);
     } catch {
       setError("เปิดกล้องไม่ได้");
+    } finally {
+      top();
     }
   }
   function capture() {
@@ -230,6 +273,7 @@ export default function SmartScanner({
       setPhotos({});
       setSuggestions(undefined);
       setReview(false);
+      setLeaving(false);
       setRegister(true);
     });
   }
@@ -294,10 +338,29 @@ export default function SmartScanner({
   }
   return (
     <ScrollView
+      ref={scroll}
       keyboardShouldPersistTaps="handled"
       contentContainerStyle={s.page}
     >
-      <Btn label="‹ กลับเมนู" action={close} disabled={busy} />
+      <Btn
+        label="‹ กลับเมนู"
+        action={() => (unsaved ? setLeaving(true) : close())}
+        disabled={busy}
+      />
+      {leaving && unsaved && (
+        <View style={s.card}>
+          <Text accessibilityRole="alert" style={{ color: "#a32b21" }}>
+            ยังไม่ได้บันทึกสินค้านี้ ถ้ากลับเมนูตอนนี้ ข้อมูลที่กรอกจะหาย
+          </Text>
+          <Btn label="กรอกต่อ" action={() => setLeaving(false)} />
+          <Btn
+            danger
+            label="ทิ้งข้อมูลแล้วกลับเมนู"
+            action={close}
+            disabled={busy}
+          />
+        </View>
+      )}
       <Text style={s.title}>สแกนสินค้า</Text>
       <Text style={s.text}>
         {branch.code} · {branch.name}

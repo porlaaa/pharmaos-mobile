@@ -283,8 +283,9 @@ export default function App() {
             branch={branch}
             close={() => {
               setSmart(false);
-              if (canRead) void search("", branch);
+              if (canRead) refresh();
             }}
+            exit={endSession}
           />
         </SafeAreaView>
       </SafeAreaProvider>
@@ -307,11 +308,10 @@ export default function App() {
               setQuery("");
               setApplied("");
               setBranch(b);
-              selectModule("");
             }}
             close={() => {
               openManagement(false);
-              if (canRead) void search("", branch);
+              if (canRead) refresh();
             }}
             exit={(reason) => {
               endSession(reason);

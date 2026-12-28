@@ -66,6 +66,14 @@ async function workflow(browser, owner) {
   await mobile.goto(origin + "/mobile");
   const fill = (label, value) =>
     mobile.getByLabel(label, { exact: true }).fill(value);
+  const value = (label) =>
+    mobile.getByLabel(label, { exact: true }).inputValue();
+  const assertOnScreen = async (locator) => {
+    await locator.waitFor();
+    const box = await locator.boundingBox();
+    const { height } = mobile.viewportSize();
+    assert.ok(box.y >= 0 && box.y + box.height <= height, JSON.stringify(box));
+  };
   await fill("รหัสองค์กร", org_id);
   await fill("ชื่อผู้ใช้", "demo-1");
   await fill("รหัสผ่าน", password);
@@ -146,13 +154,34 @@ async function workflow(browser, owner) {
     "PASS Web search + authorized edit, same product ID, Expo refresh",
   );
   await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
-  await fill("กรอกบาร์โค้ด", "4066447835229");
-  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  // Earlier scans of the round make the page longer than a small screen.
+  for (const barcode of ["DEMO-1", "DEMO-2", "DEMO-3", "4066447835229"]) {
+    await fill("กรอกบาร์โค้ด", barcode);
+    await button(mobile, "ค้นหาบาร์โค้ด").click();
+    await mobile.getByText(barcode + " · ").first().waitFor();
+  }
   await visible(mobile, "ไม่พบสินค้า");
   await button(mobile, "ลงทะเบียนสินค้าใหม่").click();
+  // Reopened from its last button, the form starts at its title again.
+  await mobile.setViewportSize({ width: 320, height: 548 });
+  await button(mobile, "ยกเลิก").click();
+  await button(mobile, "ลงทะเบียนสินค้าใหม่").click();
+  await assertOnScreen(mobile.getByText("ลงทะเบียนสินค้า", { exact: true }));
+  await mobile.setViewportSize({ width: 390, height: 844 });
   await fill("ชื่อสินค้า", "Mivolis Narbenpflege");
   await fill("หน่วยฐาน", "tube");
+  // Leaving an unsaved registration asks first, and a double tap is no answer.
+  await button(mobile, "‹ กลับเมนู").dblclick();
+  await assertOnScreen(mobile.getByText(/ยังไม่ได้บันทึกสินค้านี้/));
+  await button(mobile, "กรอกต่อ").click();
+  assert.equal(await value("ชื่อสินค้า"), "Mivolis Narbenpflege");
   await button(mobile, "ของใช้").click();
+  // The form is longer than the screen and the save button is at its end.
+  await fill("SKU", sku);
+  await mobile.getByRole("switch").last().click();
+  await button(mobile, "บันทึกสินค้า").click();
+  await assertOnScreen(mobile.getByText(/รหัสสินค้าหรือบาร์โค้ดซ้ำ/));
+  await fill("SKU", "4066447835229");
   await fill("แบรนด์", "Mivolis");
   await fill("ขนาดบรรจุ", "30 ml");
   await fill("ประเทศผู้ผลิต", "Germany");
@@ -166,6 +195,10 @@ async function workflow(browser, owner) {
   console.log(
     "PASS Smart scanner manual entry, unknown registration and Web consistency",
   );
+  // The quick list must still match its search field after leaving a screen.
+  await fill("ค้นหาชื่อสินค้า สารสำคัญ หรือ SKU", sku);
+  await button(mobile, "ค้นหา").click();
+  await visible(mobile, updated);
   const errors = [];
   mobile.on("pageerror", (e) => errors.push(e.message.slice(0, 140)));
   const failed = [];
@@ -272,6 +305,10 @@ async function workflow(browser, owner) {
     "PASS mobile product JSON validation, import and non-destructive archival",
   );
   await button(mobile, "‹ กลับเมนูบริหารร้าน · B1").click();
+  await mobile.getByText("กำลังค้นหา…").waitFor({ state: "detached" });
+  await visible(mobile, updated);
+  assert.equal(await mobile.getByText("สินค้าสมมติ 1", { exact: true }).count(), 0);
+  console.log("PASS quick list matches its search field after a module visit");
   await button(mobile, "บริหารร้าน · เปิดทุกโมดูล").click();
   await visible(frame, "ภาพรวมร้านยา");
   assert.equal(await frame.locator('a[href^="/pos"]').count(), 0);
@@ -501,8 +538,6 @@ async function workflow(browser, owner) {
   );
   // A restart keeps the organization ID and nothing else.
   await mobile.reload();
-  const value = (label) =>
-    mobile.getByLabel(label, { exact: true }).inputValue();
   assert.equal(await value("รหัสองค์กร"), org_id);
   assert.equal(await value("ชื่อผู้ใช้"), "");
   await fill("ชื่อผู้ใช้", "demo-1");
@@ -556,6 +591,10 @@ async function workflow(browser, owner) {
   console.log(
     "PASS mobile administrator disables another user without deleting history",
   );
+  await frame.getByLabel("สาขา", { exact: true }).selectOption({ index: 1 });
+  await mobile.getByRole("button", { name: /บริหารร้าน · B2$/ }).waitFor();
+  await button(frame, "ผู้ใช้").waitFor();
+  console.log("PASS branch switch keeps the opened module");
   // Signing out on another device ends this session with an explanation.
   await mobile.route(
     /\/api\/v1\/admin\/roles/,
@@ -570,6 +609,17 @@ async function workflow(browser, owner) {
   await button(frame, "บทบาท").click();
   await mobile.getByText(/มีการออกจากระบบทุกเครื่อง/).waitFor();
   assert.equal(await mobile.locator("iframe").count(), 0);
+  await fill("รหัสผ่าน", password);
+  await button(mobile, "เข้าสู่ระบบ").click();
+  await button(mobile, "B1 · สาขาจำลอง 1").click();
+  await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
+  await fill("กรอกบาร์โค้ด", "DEMO-1");
+  await owner.query(
+    "update user_sessions set revoked_at=now() where revoked_at is null",
+  );
+  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  await mobile.getByText(/มีการออกจากระบบทุกเครื่อง/).waitFor();
+  assert.equal(await button(mobile, "ค้นหาบาร์โค้ด").count(), 0);
   console.log("PASS ended session returns to sign-in with a reason");
   // A successful search clears the message of an earlier failure.
   const alert = mobile.getByRole("alert");
@@ -600,9 +650,7 @@ async function workflow(browser, owner) {
   );
   await button(mobile, "ค้นหา").click();
   await button(mobile, "โหลดเพิ่ม").click();
-  await alert.waitFor();
-  const message = await alert.boundingBox();
-  assert.ok(message.y >= 0 && message.y + message.height <= 844);
+  await assertOnScreen(alert);
   console.log("PASS search failures are shown where the user tapped");
   // A reply that outlives the management screen cannot end the next session.
   let answer;
