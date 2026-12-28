@@ -12,7 +12,7 @@ export async function output(action: string, text: string) {
   if (action === "print") return printAsync({ html: text });
   const file = new File(Paths.cache, "PharmaOS-" + randomUUID() + ".csv");
   try {
-    file.write(text);
+    file.writeSync(text); // write() is asynchronous and could lose the race with sharing
     await shareAsync(file.uri, {
       mimeType: "text/csv",
       UTI: "public.comma-separated-values-text",

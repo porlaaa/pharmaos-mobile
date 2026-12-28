@@ -1,7 +1,9 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   Pressable,
   Text,
   TextInput,
@@ -10,7 +12,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { ApiError, type Branch, type Session } from "./api";
+import { ApiError, sessionEnded, type Branch, type Session } from "./api";
 import Frame, { output } from "./Frame";
 import bundle from "./management.json";
 
@@ -24,7 +26,7 @@ type Props = {
   initialModule: string;
   switchTo: (b: Branch) => void;
   close: () => void;
-  exit: () => void;
+  exit: (reason?: string) => void;
 };
 const routes = new Set(bundle.routes);
 export default function Management({
@@ -43,6 +45,13 @@ export default function Management({
   const [torch, setTorch] = useState(false);
   const pending = useRef<((value: string) => void) | null>(null);
   const wholesale = useRef(new Set<string>());
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   function finish(code = "") {
     const done = pending.current;
     pending.current = null;
@@ -150,7 +159,8 @@ export default function Management({
       reply({ id, value });
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        exit();
+        // A request can outlive this screen. It must not end a later session.
+        if (mounted.current) exit(sessionEnded);
         return;
       }
       reply({
@@ -175,61 +185,109 @@ export default function Management({
       <Frame receive={receive} />
       <Modal visible={camera} onRequestClose={() => finish()}>
         <SafeAreaView style={{ flex: 1, backgroundColor: "#092d32" }}>
-          <Text style={{ padding: 20, color: "white" }}>
-            วางบาร์โค้ดให้อยู่กลางภาพ
-          </Text>
-          {camera && scanning && (
-            <CameraView
-              style={{ flex: 1 }}
-              facing="back"
-              enableTorch={torch}
-              barcodeScannerSettings={{
-                barcodeTypes: [
-                  "ean13",
-                  "ean8",
-                  "upc_a",
-                  "upc_e",
-                  "code128",
-                  "code39",
-                  "itf14",
-                  "codabar",
-                  "code93",
-                  "qr",
-                  "datamatrix",
-                ],
-              }}
-              onBarcodeScanned={({ data }) => {
-                if (pending.current) {
-                  Vibration.vibrate(80);
-                  finish(data);
-                }
-              }}
-              onMountError={() => {
-                scan(false);
-                Alert.alert(
-                  "เปิดกล้องไม่ได้",
-                  "ตรวจสอบสิทธิ์กล้อง หรือลองกรอกบาร์โค้ดเอง",
-                );
-              }}
-            />
-          )}
-          <View style={{ padding: 20, gap: 12 }}>
-            {scanning && (
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => setTorch(!torch)}
-              >
-                <Text style={{ color: "white", padding: 12 }}>
-                  {torch ? "ปิดไฟฉาย" : "เปิดไฟฉาย"}
-                </Text>
-              </Pressable>
+          {/* Keeps manual entry above the iOS keyboard while the camera is open. */}
+          <KeyboardAvoidingView
+            style={{ flex: 1 }}
+            behavior={Platform.OS === "ios" ? "padding" : undefined}
+          >
+            <Text style={{ padding: 20, color: "white" }}>
+              วางบาร์โค้ดให้อยู่กลางภาพ
+            </Text>
+            {camera && scanning && (
+              <CameraView
+                style={{ flex: 1 }}
+                facing="back"
+                enableTorch={torch}
+                barcodeScannerSettings={{
+                  barcodeTypes: [
+                    "ean13",
+                    "ean8",
+                    "upc_a",
+                    "upc_e",
+                    "code128",
+                    "code39",
+                    "itf14",
+                    "codabar",
+                    "code93",
+                    "qr",
+                    "datamatrix",
+                  ],
+                }}
+                onBarcodeScanned={({ data }) => {
+                  if (pending.current) {
+                    Vibration.vibrate(80);
+                    finish(data);
+                  }
+                }}
+                onMountError={() => {
+                  scan(false);
+                  Alert.alert(
+                    "เปิดกล้องไม่ได้",
+                    "ตรวจสอบสิทธิ์กล้อง หรือลองกรอกบาร์โค้ดเอง",
+                  );
+                }}
+              />
             )}
-            {!scanning && (
+            <View style={{ padding: 20, gap: 12 }}>
+              {scanning && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => setTorch(!torch)}
+                >
+                  <Text style={{ color: "white", padding: 12 }}>
+                    {torch ? "ปิดไฟฉาย" : "เปิดไฟฉาย"}
+                  </Text>
+                </Pressable>
+              )}
+              {!scanning && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => void openCamera()}
+                  style={{
+                    backgroundColor: "#087e73",
+                    padding: 14,
+                    borderRadius: 10,
+                  }}
+                >
+                  <Text
+                    style={{
+                      color: "white",
+                      textAlign: "center",
+                      fontWeight: "600",
+                    }}
+                  >
+                    เปิดกล้องสแกนบาร์โค้ด
+                  </Text>
+                </Pressable>
+              )}
+              {!!note && (
+                <Text accessibilityRole="alert" style={{ color: "white" }}>
+                  {note}
+                </Text>
+              )}
+              <TextInput
+                accessibilityLabel="รหัสบาร์โค้ดด้วยตนเอง"
+                placeholder="หรือกรอกรหัสบาร์โค้ด"
+                value={manual}
+                onChangeText={setManual}
+                autoCapitalize="none"
+                autoCorrect={false}
+                maxLength={160}
+                style={{
+                  backgroundColor: "white",
+                  color: "#103634",
+                  borderRadius: 10,
+                  padding: 14,
+                  fontSize: 16,
+                }}
+              />
               <Pressable
                 accessibilityRole="button"
-                onPress={() => void openCamera()}
+                disabled={!manual.trim()}
+                onPress={() => finish(manual)}
                 style={{
                   backgroundColor: "#087e73",
+                  opacity: manual.trim() ? 1 : 0.45,
                   padding: 14,
                   borderRadius: 10,
                 }}
@@ -241,58 +299,16 @@ export default function Management({
                     fontWeight: "600",
                   }}
                 >
-                  เปิดกล้องสแกนบาร์โค้ด
+                  ใช้รหัสนี้
                 </Text>
               </Pressable>
-            )}
-            {!!note && (
-              <Text accessibilityRole="alert" style={{ color: "white" }}>
-                {note}
-              </Text>
-            )}
-            <TextInput
-              accessibilityLabel="รหัสบาร์โค้ดด้วยตนเอง"
-              placeholder="หรือกรอกรหัสบาร์โค้ด"
-              value={manual}
-              onChangeText={setManual}
-              autoCapitalize="none"
-              autoCorrect={false}
-              maxLength={160}
-              style={{
-                backgroundColor: "white",
-                color: "#103634",
-                borderRadius: 10,
-                padding: 14,
-                fontSize: 16,
-              }}
-            />
-            <Pressable
-              accessibilityRole="button"
-              disabled={!manual.trim()}
-              onPress={() => finish(manual)}
-              style={{
-                backgroundColor: "#087e73",
-                opacity: manual.trim() ? 1 : 0.45,
-                padding: 14,
-                borderRadius: 10,
-              }}
-            >
-              <Text
-                style={{
-                  color: "white",
-                  textAlign: "center",
-                  fontWeight: "600",
-                }}
-              >
-                ใช้รหัสนี้
+            </View>
+            <Pressable accessibilityRole="button" onPress={() => finish()}>
+              <Text style={{ color: "white", textAlign: "center", padding: 20 }}>
+                ยกเลิก
               </Text>
             </Pressable>
-          </View>
-          <Pressable accessibilityRole="button" onPress={() => finish()}>
-            <Text style={{ color: "white", textAlign: "center", padding: 20 }}>
-              ยกเลิก
-            </Text>
-          </Pressable>
+          </KeyboardAvoidingView>
         </SafeAreaView>
       </Modal>
     </View>

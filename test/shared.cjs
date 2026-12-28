@@ -78,8 +78,18 @@ async function workflow(browser, owner) {
   await button(mobile, "ของใช้").click();
   await button(mobile, "บันทึกสินค้า").click();
   await mobile.getByText(/ยังยืนยันผลไม่ได้/).waitFor();
-  await button(mobile, "บันทึกสินค้า").click();
+  // The second half of a double tap lands after the form has closed. It must not
+  // open the module shortcut that takes the place of the save button.
+  const save = button(mobile, "บันทึกสินค้า");
+  await save.scrollIntoViewIfNeeded();
+  const box = await save.boundingBox();
+  const tap = () =>
+    mobile.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await tap();
+  await save.waitFor({ state: "detached" });
+  await tap();
   await visible(mobile, name);
+  assert.equal(await mobile.locator("iframe").count(), 0);
   assert.ok(keys[0]);
   assert.deepEqual(keys, [keys[0], keys[0], keys[0]]);
   const stored = async () =>
@@ -489,13 +499,46 @@ async function workflow(browser, owner) {
   console.log(
     "PASS cashier navigation, branch picker and create action hidden",
   );
+  // A restart keeps the organization ID and nothing else.
   await mobile.reload();
-  await fill("รหัสองค์กร", org_id);
+  const value = (label) =>
+    mobile.getByLabel(label, { exact: true }).inputValue();
+  assert.equal(await value("รหัสองค์กร"), org_id);
+  assert.equal(await value("ชื่อผู้ใช้"), "");
   await fill("ชื่อผู้ใช้", "demo-1");
   await fill("รหัสผ่าน", password);
+  // The rate limiter replies in plain text, which is not a network fault.
+  await mobile.route(
+    api + "auth/login",
+    (route) =>
+      route.fulfill({
+        status: 429,
+        contentType: "text/html",
+        body: "Too many requests, please try again later.",
+      }),
+    { times: 1 },
+  );
   await button(mobile, "เข้าสู่ระบบ").click();
+  await mobile.getByText(/ใช้งานถี่เกินไป/).waitFor();
+  await button(mobile, "เข้าสู่ระบบ").click();
+  // Module shortcuts work while the quick list is still loading.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await mobile.route(
+    /\/api\/v1\/products\?/,
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await button(mobile, "B1 · สาขาจำลอง 1").click();
   await button(mobile, "เปิดโมดูล พนักงานและสิทธิ์").click();
+  await button(frame, "ผู้ใช้").waitFor();
+  release();
+  console.log(
+    "PASS remembered organization, rate limit message and launcher on a slow network",
+  );
   await button(frame, "ผู้ใช้").click();
   await frame.getByLabel("ค้นหารายการ").fill("limited");
   await visible(frame, "limited");
@@ -513,6 +556,82 @@ async function workflow(browser, owner) {
   console.log(
     "PASS mobile administrator disables another user without deleting history",
   );
+  // Signing out on another device ends this session with an explanation.
+  await mobile.route(
+    /\/api\/v1\/admin\/roles/,
+    async (route) => {
+      await owner.query(
+        "update user_sessions set revoked_at=now() where revoked_at is null",
+      );
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await button(frame, "บทบาท").click();
+  await mobile.getByText(/มีการออกจากระบบทุกเครื่อง/).waitFor();
+  assert.equal(await mobile.locator("iframe").count(), 0);
+  console.log("PASS ended session returns to sign-in with a reason");
+  // A successful search clears the message of an earlier failure.
+  const alert = mobile.getByRole("alert");
+  await fill("รหัสผ่าน", password);
+  await button(mobile, "เข้าสู่ระบบ").click();
+  await button(mobile, "B1 · สาขาจำลอง 1").click();
+  await mobile.route(/\/api\/v1\/categories/, (route) => route.abort(), {
+    times: 1,
+  });
+  await button(mobile, "+ เพิ่มสินค้า").click();
+  await alert.waitFor();
+  await button(mobile, "ค้นหา").click();
+  await alert.waitFor({ state: "detached" });
+  // A failed "load more" is reported on screen, next to the button.
+  const firstPage = Array.from({ length: 30 }, (_, i) => ({
+    id: randomUUID(),
+    name: "สินค้า " + i,
+    sku: "MORE-" + i,
+    base_unit: "ชิ้น",
+  }));
+  await mobile.route(
+    /\/api\/v1\/products\?/,
+    (route) =>
+      route.request().url().includes("offset=0")
+        ? route.fulfill({ json: firstPage })
+        : route.abort(),
+    { times: 2 },
+  );
+  await button(mobile, "ค้นหา").click();
+  await button(mobile, "โหลดเพิ่ม").click();
+  await alert.waitFor();
+  const message = await alert.boundingBox();
+  assert.ok(message.y >= 0 && message.y + message.height <= 844);
+  console.log("PASS search failures are shown where the user tapped");
+  // A reply that outlives the management screen cannot end the next session.
+  let answer;
+  const late = new Promise((resolve) => (answer = resolve));
+  await button(mobile, "เปิดโมดูล พนักงานและสิทธิ์").click();
+  await button(frame, "ผู้ใช้").waitFor();
+  await mobile.route(
+    /\/api\/v1\/admin\/roles/,
+    async (route) => {
+      await late;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await button(frame, "บทบาท").click();
+  await mobile.getByRole("button", { name: /กลับเมนูบริหารร้าน/ }).click();
+  await button(mobile, "ออกทุกเครื่อง").click();
+  await fill("ชื่อผู้ใช้", "demo-1");
+  await fill("รหัสผ่าน", password);
+  await button(mobile, "เข้าสู่ระบบ").click();
+  const branches = mobile.getByText("เลือกสาขา", { exact: true });
+  await branches.waitFor();
+  const refused = mobile.waitForResponse(/\/api\/v1\/auth\/refresh/);
+  answer();
+  await refused;
+  await mobile.waitForTimeout(300);
+  assert.ok(await branches.isVisible());
+  assert.equal(await alert.count(), 0);
+  console.log("PASS late reply of an old session keeps the new session");
 }
 
 async function boundaries(owner, org_id, branch, category_id) {
