@@ -1,12 +1,14 @@
 # PharmaOS Mobile
 
-React Native และ Expo SDK 58 ใช้หน้าเข้าสู่ระบบ เลือกสาขา เมนูโมดูล และค้นหา/สร้างสินค้าด่วนเดิม หลังเลือกสาขา แตะโมดูลที่ต้องการจากหน้าหลัก หรือกด **บริหารร้าน · เปิดทุกโมดูล** เพื่อเข้าสู่ Dashboard แล้วกดเมนูซ้ายบน หน้าบริหารใช้โค้ด React ของ Web ที่ build รวมในแอป แสดงผ่าน WebView บนเครื่องจริง ใช้ iframe เฉพาะ Expo Web ไม่มี URL ของ Web ให้กรอก ไม่มีเซิร์ฟเวอร์เสริมสำหรับหน้าจอ
+React Native และ Expo SDK 58 ใช้หน้าเข้าสู่ระบบ เลือกสาขา เมนูโมดูล และค้นหา/สร้างสินค้าด่วนเดิม หลังเลือกสาขา แตะโมดูลที่ต้องการจากหน้าหลัก หรือกด **เปิดภาพรวมพื้นที่ทำงาน** เพื่อเข้าสู่ Dashboard แล้วกดเมนูซ้ายบน หน้าบริหารใช้โค้ด React ของ Web ที่ build รวมในแอป แสดงผ่าน WebView บนเครื่องจริง ใช้ iframe เฉพาะ Expo Web ไม่มี URL ของ Web ให้กรอก ไม่มีเซิร์ฟเวอร์เสริมสำหรับหน้าจอ
 
 ให้เริ่มจาก [คู่มือดึงโปรเจกต์ทั้งชุด](https://github.com/porlaaa/pharmaos/blob/main/docs/repositories.md) เพราะแอปใช้โค้ดจาก frontend และสัญญา API จาก backend ในโฟลเดอร์ข้างกัน
 
 [รายงานและตารางเทียบ](https://github.com/porlaaa/pharmaos/blob/main/docs/MOBILE-PARITY-TH.md) · [85 แท็บ](https://github.com/porlaaa/pharmaos/blob/main/docs/MOBILE-TABS-TH.md) · [รายการ API ที่อนุญาต](routes.json)
 
 ## เปิดบน iPhone
+
+เมื่อต้องการเริ่มจากร้านใหม่ไม่มีข้อมูลตัวอย่าง ให้เปิด Backend แบบ Clean ด้วย `start-local.ps1` (ค่าเริ่มต้น) หรือเพิ่ม HTTPS ด้วย `start-mobile.ps1` และพารามิเตอร์ IP/ใบรับรองเดิม แล้วเข้าสู่ระบบด้วย `admin` และรหัสผ่านที่ตั้งใหม่บนทั้ง Web และ Mobile. ถ้าต้องการเดโมเดิมให้เพิ่ม `-Demo` และใช้ `demo-1`. Clean เป็นฐานทดสอบใหม่ทุกครั้งที่เปิด Backend ไม่ใช่การลบข้อมูลในฐานเดิมหรือฐานจริง และไม่เก็บเซสชันข้าม restart.
 
 1. ใช้ Node 22.18 และ Expo Go ที่รองรับ SDK 58 ติดตั้งด้วย npm ci ใน frontend และ mobile ถ้ายังไม่มี dependencies รุ่นตรงกับ lockfile ต้องมี backend/openapi.json ใน checkout ด้วย
 2. ใช้ API เดิมที่เปิดอยู่และ HTTPS ที่เชื่อถือได้บนพอร์ต 8443 โทรศัพท์กับพีซีอยู่ Wi-Fi เดียวกัน เปิด URL ที่ลงท้าย /api/v1/health/ready ใน Safari ตรวจว่าได้ ready และใบรับรองตรงกับ IP ห้ามข้ามคำเตือน TLS ห้ามรีสตาร์ตฐานเดโมเพื่อเปิด Mobile

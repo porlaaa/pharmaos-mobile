@@ -149,6 +149,18 @@ async function workflow(browser, owner) {
   await mobile.getByRole("switch").last().click();
   await button(mobile, "บันทึกสินค้า").click();
   await visible(mobile, "Mivolis Narbenpflege");
+  await fill("กรอกบาร์โค้ด","MOBILE-NEW-ALIAS");
+  await button(mobile,"ค้นหาบาร์โค้ด").click();
+  await button(mobile,"เชื่อมกับสินค้าเดิมหรือเพิ่มหน่วยบรรจุ").click();
+  await fill("ค้นหาสินค้าเดิม","Mivolis");
+  await button(mobile,"ค้นหา").click();
+  await button(mobile,"Mivolis Narbenpflege · 4066447835229").click();
+  await mobile.getByRole("button",{name:/tube × 1/}).click();
+  await mobile.getByRole("switch").last().click();
+  await button(mobile,"ยืนยันเชื่อมบาร์โค้ด").click();
+  await visible(mobile,"Mivolis Narbenpflege");
+  assert.equal((await owner.query("select b.unit_id from product_barcodes b where barcode in ('MOBILE-NEW-ALIAS','4066447835229')")).rows.length,2);
+  console.log("PASS native scanner existing-unit barcode alias");
   await button(mobile, "‹ กลับเมนู").click();
   await web.getByLabel("ค้นหารายการ").fill("4066447835229");
   // Web catalog searches SKU; scanner registration uses the barcode as the initial SKU.
@@ -166,7 +178,7 @@ async function workflow(browser, owner) {
   // Native launcher is generated from the same route metadata as Web.
   assert.equal(
     await mobile.getByRole("button", { name: /^เปิดโมดูล / }).count(),
-    11,
+    8,
   );
   assert.equal(await button(mobile, "เปิดโมดูล ขายหน้าร้าน").count(), 0);
   await button(mobile, "เปิดโมดูล สินค้าและยา").click();
@@ -222,7 +234,7 @@ async function workflow(browser, owner) {
     assert.equal(rejected, "ไม่รองรับรายการนี้บนมือถือ", path);
   }
   console.log(
-    "PASS 11 native module shortcuts, manual barcode and retail bridge rejection",
+    "PASS role-aware native workspace shortcuts, manual barcode and retail bridge rejection",
   );
   // Import with explicit validation and archive through the existing Web forms.
   await button(frame, "ตรวจไฟล์").click();
@@ -262,7 +274,7 @@ async function workflow(browser, owner) {
     "PASS mobile product JSON validation, import and non-destructive archival",
   );
   await button(mobile, "‹ กลับเมนูบริหารร้าน · B1").click();
-  await button(mobile, "บริหารร้าน · เปิดทุกโมดูล").click();
+  await button(mobile, "เปิดภาพรวมพื้นที่ทำงาน").click();
   await visible(frame, "ภาพรวมร้านยา");
   assert.equal(await frame.locator('a[href^="/pos"]').count(), 0);
   const modules = [
@@ -280,6 +292,13 @@ async function workflow(browser, owner) {
   let count = 0;
   for (const path of modules) {
     await button(frame, "เมนู").click();
+    const workspace = frame.getByLabel("พื้นที่ทำงาน");
+    const target = ["admin", "settings"].includes(path) ? "group" : path === "wholesale" ? "central" : "pharmacy";
+    if (await workspace.inputValue() !== target) {
+      await workspace.selectOption(target);
+      await mobile.waitForTimeout(200);
+      if (!(await workspace.isVisible())) await button(frame, "เมนู").click();
+    }
     await frame.locator('nav a[href="/' + path + '"]').click();
     const tabs = frame.locator(".tabs button");
     console.log("Module", path);
@@ -309,10 +328,28 @@ async function workflow(browser, owner) {
     if (path === "purchases") {
       await button(frame, "เพิ่มใบสั่งซื้อ").click();
       const po = frame.getByRole("dialog");
-      await po.locator("select").nth(0).selectOption({ index: 1 });
       await po.locator("select").nth(1).selectOption({ label: "W0" });
-      await po.locator("select").nth(2).selectOption({ index: 1 });
+      await button(po, "+ เพิ่มผู้จำหน่ายใหม่").click();
+      const supplier = frame.getByRole("dialog", { name: "เพิ่มผู้จำหน่ายใหม่" });
+      await supplier.getByLabel("รหัส").fill("MOBILE-INLINE-SUP");
+      await supplier.getByLabel("ชื่อ").fill("Mobile inline supplier");
+      await button(supplier, "ยืนยัน").click();
+      await supplier.waitFor({ state: "hidden" });
       await po.getByLabel("จำนวน").fill("10");
+      await button(po, "สแกนหน่วยซื้อ").click();
+      await fill("รหัสบาร์โค้ดด้วยตนเอง", "MOBILE-PO-NEW");
+      await button(mobile, "ใช้รหัสนี้").click();
+      await button(frame.getByRole("dialog",{name:"ไม่พบบาร์โค้ดในทะเบียน"}),"สินค้าใหม่").click();
+      const product = frame.getByRole("dialog", { name: "ลงทะเบียนสินค้าใหม่" });
+      await product.getByLabel("ชื่อ").fill("Mobile PO product");
+      await product.locator("select").first().selectOption({ index: 1 });
+      await product.getByLabel("หน่วยฐาน").fill("ชิ้น");
+      await button(product, "ยืนยัน").click();
+      await product.waitFor({ state: "hidden" });
+      assert.equal(await po.getByLabel("จำนวน").inputValue(), "10");
+      assert.match(await po.getByLabel("หน่วยสินค้า", {exact:true}).locator("option:checked").innerText(), /Mobile PO product/);
+      assert.match(await po.getByLabel("ผู้จำหน่าย", {exact:true}).locator("option:checked").innerText(), /Mobile inline supplier/);
+      console.log("PASS Expo PO inline supplier and unknown barcode registration; original draft preserved");
       await po.getByLabel("ราคาต่อหน่วย").fill("5");
       await button(po, "ยืนยัน").click();
       await button(frame, "อนุมัติ").first().click();
@@ -335,6 +372,20 @@ async function workflow(browser, owner) {
         1,
       );
       console.log("PASS create, approve and partially receive purchase");
+      await button(frame, "รายละเอียด").first().click();
+      await button(po, "รับสินค้ายกลัง / ลังรวมตามใบส่งสินค้า").click();
+      await po.getByLabel("เลขที่ใบส่งสินค้าจากผู้จำหน่าย").fill("DN-MOBILE-TEST");
+      await po.getByLabel("รายการค้างรับ").selectOption({ index: 1 });
+      await po.getByRole("combobox", { name: /^หน่วยบรรจุ/ }).selectOption({ index: 1 });
+      await po.getByLabel("LOT", { exact: true }).fill("MOBILE-BATCH-LOT");
+      await po.getByLabel("วันหมดอายุ", { exact: true }).fill("2080-01-01");
+      await po.getByLabel("ตรวจนับสินค้าและตรวจสอบใบส่งสินค้า LOT และวันหมดอายุแล้ว").check();
+      await button(po, "ยืนยันรับสินค้าทั้งชุด").click();
+      await po.waitFor({ state: "hidden" });
+      assert.equal((await owner.query("select id from inventory_batches where lot=$1", ["MOBILE-BATCH-LOT"])).rowCount,1);
+      await button(frame, "เอกสารตรวจรับสินค้า").click();
+      await visible(frame, "DN-MOBILE-TEST");
+      console.log("PASS mobile shared batch receiving and source-document history");
     }
     await tabs.first().waitFor();
     for (let i = 0; i < (await tabs.count()); i++) {
@@ -433,7 +484,7 @@ async function workflow(browser, owner) {
     }
   }
   console.log("Management modules and tabs", modules.length + 1, count, failed);
-  assert.equal(count, 85);
+  assert.equal(count, 89);
   assert.deepEqual(errors, []);
   assert.deepEqual(failed, []);
   await frame.locator(".tabs button").first().click();
@@ -470,7 +521,7 @@ async function workflow(browser, owner) {
   );
   for (const label of ["ภาพรวม", "ประวัติการขาย", "สินค้าและยา"])
     assert.equal(await button(mobile, "เปิดโมดูล " + label).count(), 1);
-  await button(mobile, "บริหารร้าน · เปิดทุกโมดูล").click();
+  await button(mobile, "เปิดภาพรวมพื้นที่ทำงาน").click();
   await button(frame, "เมนู").click();
   assert.deepEqual(
     await frame
@@ -495,6 +546,7 @@ async function workflow(browser, owner) {
   await fill("รหัสผ่าน", password);
   await button(mobile, "เข้าสู่ระบบ").click();
   await button(mobile, "B1 · สาขาจำลอง 1").click();
+  await button(mobile, "บริหารกลุ่มกิจการ").click();
   await button(mobile, "เปิดโมดูล พนักงานและสิทธิ์").click();
   await button(frame, "ผู้ใช้").click();
   await frame.getByLabel("ค้นหารายการ").fill("limited");
@@ -619,6 +671,7 @@ async function main() {
     const root = path.resolve(__dirname, "../../frontend");
     vite = await createServer({
       root,
+      cacheDir: path.join(root, "node_modules", ".vite-mobile-test"),
       configFile: path.join(root, "vite.config.ts"),
       server: {
         host: "127.0.0.1",

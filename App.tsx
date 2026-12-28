@@ -105,6 +105,7 @@ export default function App() {
   const [smart, setSmart] = useState(false);
   const [manage, openManagement] = useState(false);
   const [initialModule, selectModule] = useState("");
+  const [workspace, selectWorkspace] = useState("");
   const [branch, setBranch] = useState<Branch>();
   const [rows, setRows] = useState<Product[]>([]);
   const [query, setQuery] = useState("");
@@ -146,6 +147,7 @@ export default function App() {
     setApplied("");
     openManagement(false);
     selectModule("");
+    selectWorkspace("");
     setBranch(undefined);
     setDraft(undefined);
     setCategories([]);
@@ -179,7 +181,13 @@ export default function App() {
     (p) => p === "*" || p === "catalog",
   );
   const canRead = session?.permissions.some((p) => p === "*" || p === "read");
-  const modules = bundle.modules.filter(({ scope }) =>
+  const spaces = bundle.workspaces.filter(w => w.scopes.some(scope =>
+    session?.permissions.some(p => p === "*" || p === scope)
+  ));
+  const activeWorkspace = spaces.find(w => w.id === workspace) ??
+    (session?.permissions.some(p => p === "*" || p === "pos") ? undefined : spaces.find(w => w.id === "central")) ?? spaces[0];
+  const modules = bundle.modules.filter(({ scope, path }) =>
+    activeWorkspace?.paths.includes(path) &&
     session?.permissions.some((p) => p === "*" || p === scope),
   );
   function launch(path: string) {
@@ -229,6 +237,7 @@ export default function App() {
             session={session}
             branch={branch}
             initialModule={initialModule}
+              initialWorkspace={activeWorkspace?.id ?? "pharmacy"}
             switchTo={(b) => {
               setRows([]);
               setQuery("");
@@ -425,7 +434,7 @@ export default function App() {
             ) : (
               <>
                 <Button
-                  label="บริหารร้าน · เปิดทุกโมดูล"
+                  label="เปิดภาพรวมพื้นที่ทำงาน"
                   onPress={() => launch("")}
                   disabled={!canRead}
                 />
@@ -434,8 +443,17 @@ export default function App() {
                     บัญชีนี้ไม่มีสิทธิ์ read ที่ Web ต้องใช้สำหรับเปิดพื้นที่ทำงาน กรุณาติดต่อผู้ดูแลระบบ
                   </Text>
                 )}
-                <View style={s.moduleGrid}>
-                  {modules.map(({ path, label }) => (
+                <Text style={s.title}>พื้นที่ทำงาน</Text>
+                <View style={s.wrap}>
+                  {spaces.map(w => <Button key={w.id} label={w.label} light={activeWorkspace?.id !== w.id} onPress={() => selectWorkspace(w.id)} />)}
+                </View>
+                {bundle.groups.map(g => {
+                  const listed = modules.filter(m => g.paths.includes(m.path));
+                  if (!listed.length) return null;
+                  return <View key={g.label} style={{gap: 8}}>
+                    <Text style={s.caption}>{activeWorkspace?.id === "pharmacy" && g.label === "ขายส่งและกระจายสินค้า" ? "ลูกค้า" : g.label}</Text>
+                    <View style={s.moduleGrid}>
+                  {listed.map(({ path, label }) => (
                     <Pressable
                       key={path}
                       accessibilityRole="button"
@@ -448,7 +466,9 @@ export default function App() {
                       <Text style={s.caption}>เปิด ›</Text>
                     </Pressable>
                   ))}
-                </View>
+                    </View>
+                  </View>;
+                })}
                 {canRead && (
                   <>
                     <Button

@@ -6,7 +6,7 @@ import routes from "./routes.cjs";
 const root = fileURLToPath(new URL("../frontend/", import.meta.url));
 const source = readFileSync(new URL("../frontend/src/navigation.ts", import.meta.url), "utf8");
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { modules } = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+const { modules, workspaces, groups } = await import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 const result = await build({
   root,
   mode: "mobile",
@@ -46,5 +46,5 @@ const html =
   "</script></body></html>";
 writeFileSync(
   new URL("./management.json", import.meta.url),
-  JSON.stringify({ html, routes: [...routes], modules: modules.filter((m) => m.path !== "pos") }),
+  JSON.stringify({ html, routes: [...routes], modules: modules.filter((m) => m.path !== "pos"), workspaces, groups }),
 );

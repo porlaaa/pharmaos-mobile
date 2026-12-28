@@ -132,6 +132,17 @@ export default function SmartScanner({
     [pictureSize, setPictureSize] = useState<string>(),
     [history, setHistory] = useState<string[]>([]);
   const [review, setReview] = useState(false);
+  const [link,setLink]=useState(false);
+  const [linkSearch,setLinkSearch]=useState("");
+  const [linkProducts,setLinkProducts]=useState<Row[]>([]);
+  const [linkProduct,setLinkProduct]=useState<Row>();
+  const [linkUnits,setLinkUnits]=useState<Row[]>([]);
+  const [linkUnit,setLinkUnit]=useState("");
+  const [linkPackage,setLinkPackage]=useState(false);
+  const [packageName,setPackageName]=useState("");
+  const [packageFactor,setPackageFactor]=useState("1");
+  const [linkReview,setLinkReview]=useState(false);
+
   const [suggestions, setSuggestions] =
     useState<Record<string, string | null>>();
   const ref = useRef<CameraView>(null),
@@ -163,6 +174,7 @@ export default function SmartScanner({
     setType(kind);
     setResult(undefined);
     setRegister(false);
+    setLink(false);
     if (!continuous) setCamera(false);
     if (scanned) Vibration.vibrate(80);
     await run(async () => {
@@ -231,6 +243,30 @@ export default function SmartScanner({
       setSuggestions(undefined);
       setReview(false);
       setRegister(true);
+    });
+  }
+  function searchLink(){
+    void run(async()=>{
+      const rows=await session.management(branch.branch_id,"products","GET",{q:linkSearch.trim()||undefined,limit:30},randomUUID()) as Row[];
+      setLinkProducts(rows);
+    });
+  }
+  function chooseLink(product:Row){
+    void run(async()=>{
+      const units=await session.management(branch.branch_id,"workspace/units","GET",{},randomUUID()) as Row[];
+      setLinkProduct(product);setLinkUnits(units.filter(u=>u.product_id===product.id));
+      setLinkUnit("");setLinkReview(false);
+    });
+  }
+  function saveLink(){
+    if(!linkProduct||!linkReview)return;
+    void run(async()=>{
+      const body={barcode:code,type,product_id:linkProduct.id,...(linkPackage?{unit:packageName.trim(),factor:packageFactor.trim()}:{unit_id:linkUnit})};
+      const fingerprint=JSON.stringify(body);
+      if(retry.current.body!==fingerprint)retry.current={body:fingerprint,key:randomUUID()};
+      await session.management(branch.branch_id,"products/link-barcode","POST",body,retry.current.key);
+      setLink(false);
+      setResult(await session.management(branch.branch_id,"products/scan","GET",{barcode:code,type},randomUUID()) as Result);
     });
   }
   function recognize() {
@@ -367,7 +403,25 @@ export default function SmartScanner({
           />
         </View>
       )}
-      {!register && (
+      {link&&<View style={s.card}>
+        <Text style={s.title}>เชื่อมบาร์โค้ด {code}</Text>
+        <Text>ตรวจผู้ผลิต ตัวยา ความแรง และขนาดบรรจุจริงก่อนเชื่อม รหัสเดิมยังใช้งานได้</Text>
+        <Input label="ค้นหาสินค้าเดิม" value={linkSearch} change={setLinkSearch}/>
+        <Btn label="ค้นหา" action={searchLink} disabled={busy}/>
+        {linkProducts.map(p=><Btn key={p.id} label={p.name+" · "+p.sku} action={()=>chooseLink(p)} disabled={busy}/>)}
+        {linkProduct&&<>
+          <Text>เลือกแล้ว: {linkProduct.name}</Text>
+          <View style={s.row}><Text>เพิ่มหน่วยบรรจุใหม่</Text><Switch value={linkPackage} onValueChange={v=>{setLinkPackage(v);setLinkReview(false)}}/></View>
+          {linkPackage?<>
+            <Input label="ชื่อหน่วยบรรจุ" value={packageName} change={v=>{setPackageName(v);setLinkReview(false)}}/>
+            <Input label="จำนวนหน่วยฐานต่อหน่วยบรรจุ" value={packageFactor} change={v=>{setPackageFactor(v);setLinkReview(false)}}/>
+          </>:linkUnits.map(u=><Btn key={u.id} label={(linkUnit===u.id?"✓ ":"")+u.unit+" × "+u.factor} action={()=>{setLinkUnit(u.id);setLinkReview(false)}} disabled={busy}/>)}
+          <View style={s.row}><Text>ตรวจสอบสินค้าจริงแล้ว</Text><Switch value={linkReview} onValueChange={setLinkReview}/></View>
+          <Btn label="ยืนยันเชื่อมบาร์โค้ด" action={saveLink} disabled={busy||!linkReview||(!linkPackage&&!linkUnit)||(linkPackage&&!packageName.trim())}/>
+        </>}
+        <Btn label="ยกเลิก" action={()=>setLink(false)} disabled={busy}/>
+      </View>}
+      {!register && !link && (
         <>
           <View style={s.row}>
             <Text style={s.text}>สแกนต่อเนื่อง (ต่างบาร์โค้ด)</Text>
@@ -398,7 +452,10 @@ export default function SmartScanner({
               <Text style={s.title}>ไม่พบสินค้า</Text>
               <Text>{result.barcode}</Text>
               {canCreate && (
-                <Btn label="ลงทะเบียนสินค้าใหม่" action={begin} disabled={busy} />
+                <>
+                  <Btn label="เชื่อมกับสินค้าเดิมหรือเพิ่มหน่วยบรรจุ" action={()=>{setLink(true);setLinkProduct(undefined);setLinkReview(false);setLinkPackage(false);setLinkSearch("");setLinkProducts([])}} disabled={busy}/>
+                  <Btn label="ลงทะเบียนสินค้าใหม่" action={begin} disabled={busy} />
+                </>
               )}
             </View>
           )}
@@ -433,7 +490,7 @@ export default function SmartScanner({
                   {u.unit} × {u.factor} · {u.barcode ?? "—"}
                 </Text>
               ))}
-              <Text style={s.heading}>ราคาปัจจุบัน (THB)</Text>
+              <Text style={s.heading}>ราคาเริ่มต้นสำหรับสต็อกที่จะรับ (THB)</Text>
               {result.prices?.length ? (
                 result.prices.map((p, i) => (
                   <Text key={i}>

@@ -22,6 +22,7 @@ type Props = {
   session: Session;
   branch: Branch;
   initialModule: string;
+  initialWorkspace: string;
   switchTo: (b: Branch) => void;
   close: () => void;
   exit: () => void;
@@ -31,6 +32,7 @@ export default function Management({
   session,
   branch,
   initialModule,
+  initialWorkspace,
   switchTo,
   close,
   exit,
@@ -75,6 +77,7 @@ export default function Management({
           value = {
             me: session.profile,
             selected: branch.branch_id,
+            workspace: initialWorkspace,
             initial: bundle.modules.some(
               ({ path, scope }) =>
                 path === initialModule &&
