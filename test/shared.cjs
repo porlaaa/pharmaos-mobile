@@ -7,6 +7,7 @@ const webRequire = createRequire(
   path.resolve(__dirname, "../../frontend/package.json"),
 );
 const { chromium } = webRequire("@playwright/test");
+const { symbology } = require("../scanGate.ts");
 const { local } = require("../../backend/scripts/local.cjs");
 const { buildApp } = require("../../backend/dist/app.js");
 const origin = "http://127.0.0.1:35173";
@@ -186,6 +187,15 @@ async function workflow(browser, owner) {
   await fill("ขนาดบรรจุ", "30 ml");
   await fill("ประเทศผู้ผลิต", "Germany");
   await mobile.getByRole("switch").last().click();
+  // Leaving while the product is being stored would hide the outcome.
+  await mobile.route(
+    /\/api\/v1\/products\/scan-register/,
+    async (route) => {
+      assert.ok(await button(mobile, "‹ กลับเมนู").isDisabled());
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await button(mobile, "บันทึกสินค้า").click();
   await visible(mobile, "Mivolis Narbenpflege");
   await button(mobile, "‹ กลับเมนู").click();
@@ -195,6 +205,24 @@ async function workflow(browser, owner) {
   console.log(
     "PASS Smart scanner manual entry, unknown registration and Web consistency",
   );
+  // A slow lookup does not keep the user on the scan screen.
+  let answerScan;
+  const heldScan = new Promise((resolve) => (answerScan = resolve));
+  await mobile.route(
+    /\/api\/v1\/products\/scan\?/,
+    async (route) => {
+      await heldScan;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
+  await fill("กรอกบาร์โค้ด", "DEMO-1");
+  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  await button(mobile, "‹ กลับเมนู").click();
+  await visible(mobile, "ค้นหาสินค้าด่วน");
+  answerScan();
+  console.log("PASS leaving the scan screen during a slow lookup");
   // The quick list must still match its search field after leaving a screen.
   await fill("ค้นหาชื่อสินค้า สารสำคัญ หรือ SKU", sku);
   await button(mobile, "ค้นหา").click();
@@ -722,6 +750,11 @@ async function boundaries(owner, org_id, branch, category_id) {
     rows: [{ id: other }],
   } = await owner.query("select id from branches where code=$1", ["B2"]);
   assert.equal((await call(limited, branch, "products")).status, 200);
+  // A UPC-A label as iOS reports it: 12 digits with the EAN-13 type.
+  const scan = (type) =>
+    call(limited, branch, "products/scan?barcode=012345678905&type=" + type);
+  assert.equal((await scan("ean13")).status, 400);
+  assert.equal((await scan(symbology("012345678905", "ean13"))).status, 200);
   for (const path of [
     "admin/users",
     "admin/audit_logs",

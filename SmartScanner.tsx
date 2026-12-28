@@ -1,4 +1,4 @@
-import { createScanGate } from "./scanGate";
+import { createScanGate, symbology } from "./scanGate";
 import { useEffect, useRef, useState } from "react";
 import {
   CameraView,
@@ -131,6 +131,7 @@ export default function SmartScanner({
     [type, setType] = useState("manual"),
     [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false),
+    [saving, setSaving] = useState(false),
     [error, setError] = useState(""),
     [register, setRegister] = useState(false);
   const [cats, setCats] = useState<Category[]>([]),
@@ -194,6 +195,7 @@ export default function SmartScanner({
     } finally {
       lock.current = false;
       setBusy(false);
+      setSaving(false);
     }
   }
   async function lookup(raw: string, kind: string, scanned = false) {
@@ -207,13 +209,22 @@ export default function SmartScanner({
     if (!continuous) setCamera(false);
     if (scanned) Vibration.vibrate(80);
     await run(async () => {
-      const next = (await session.management(
-        branch.branch_id,
-        "products/scan",
-        "GET",
-        { barcode, type: kind },
-        randomUUID(),
-      )) as Result;
+      const next = (await session
+        .management(
+          branch.branch_id,
+          "products/scan",
+          "GET",
+          { barcode, type: kind },
+          randomUUID(),
+        )
+        .catch((e) => {
+          // The camera ignores a code it has just reported. A network or server
+          // fault must not leave that label unscannable; a rejected code stays so.
+          const refused =
+            e instanceof ApiError && e.status !== 429 && e.status < 500;
+          if (scanned && !refused) gate.current.release();
+          throw e;
+        })) as Result;
       setResult(next);
       setHistory((h) =>
         [barcode + " · " + (next.product?.name ?? "ไม่พบสินค้า"), ...h].slice(
@@ -317,6 +328,9 @@ export default function SmartScanner({
       const fingerprint = JSON.stringify(body);
       if (retry.current.body !== fingerprint)
         retry.current = { body: fingerprint, key: randomUUID() };
+      // Until the reply arrives nobody knows whether the product was stored, so
+      // this is the only request that keeps the user here.
+      setSaving(true);
       await session.management(
         branch.branch_id,
         "products/scan-register",
@@ -324,6 +338,7 @@ export default function SmartScanner({
         body,
         retry.current.key,
       );
+      setSaving(false);
       setRegister(false);
       setResult(undefined);
       const next = (await session.management(
@@ -340,12 +355,13 @@ export default function SmartScanner({
     <ScrollView
       ref={scroll}
       keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
       contentContainerStyle={s.page}
     >
       <Btn
         label="‹ กลับเมนู"
         action={() => (unsaved ? setLeaving(true) : close())}
-        disabled={busy}
+        disabled={saving}
       />
       {leaving && unsaved && (
         <View style={s.card}>
@@ -357,7 +373,7 @@ export default function SmartScanner({
             danger
             label="ทิ้งข้อมูลแล้วกลับเมนู"
             action={close}
-            disabled={busy}
+            disabled={saving}
           />
         </View>
       )}
@@ -402,7 +418,8 @@ export default function SmartScanner({
             onBarcodeScanned={
               side || busy
                 ? undefined
-                : ({ data, type }) => void lookup(data, type, true)
+                : ({ data, type }) =>
+                    void lookup(data, symbology(data, type), true)
             }
             onMountError={() => {
               setCamera(false);
