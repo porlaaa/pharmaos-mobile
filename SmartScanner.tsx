@@ -1,5 +1,5 @@
-import { createScanGate } from "./scanGate";
-import { useRef, useState } from "react";
+import { createScanGate, symbology } from "./scanGate";
+import { useEffect, useRef, useState } from "react";
 import {
   CameraView,
   useCameraPermissions,
@@ -17,7 +17,13 @@ import {
   Vibration,
   View,
 } from "react-native";
-import { type Branch, type Category, type Session } from "./api";
+import {
+  ApiError,
+  sessionEnded,
+  type Branch,
+  type Category,
+  type Session,
+} from "./api";
 
 type Row = Record<string, string>;
 type Result = {
@@ -58,16 +64,22 @@ function Btn({
   label,
   action,
   disabled = false,
+  danger = false,
 }: {
   label: string;
   action: () => void;
   disabled?: boolean;
+  danger?: boolean;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       disabled={disabled}
-      style={[s.button, disabled && { opacity: 0.5 }]}
+      style={[
+        s.button,
+        danger && { backgroundColor: "#a32b21" },
+        disabled && { opacity: 0.5 },
+      ]}
       onPress={action}
     >
       <Text style={s.white}>{label}</Text>
@@ -104,10 +116,12 @@ export default function SmartScanner({
   session,
   branch,
   close,
+  exit,
 }: {
   session: Session;
   branch: Branch;
   close: () => void;
+  exit: (reason: string) => void;
 }) {
   const [permission, ask] = useCameraPermissions();
   const [camera, setCamera] = useState(false),
@@ -117,6 +131,7 @@ export default function SmartScanner({
     [type, setType] = useState("manual"),
     [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false),
+    [saving, setSaving] = useState(false),
     [error, setError] = useState(""),
     [register, setRegister] = useState(false);
   const [cats, setCats] = useState<Category[]>([]),
@@ -143,12 +158,34 @@ export default function SmartScanner({
   const [packageFactor,setPackageFactor]=useState("1");
   const [linkReview,setLinkReview]=useState(false);
 
+  const [leaving, setLeaving] = useState(false);
   const [suggestions, setSuggestions] =
     useState<Record<string, string | null>>();
   const ref = useRef<CameraView>(null),
     lock = useRef(false),
     gate = useRef(createScanGate()),
-    retry = useRef({ body: "", key: "" });
+    retry = useRef({ body: "", key: "" }),
+    scroll = useRef<React.ComponentRef<typeof ScrollView>>(null),
+    mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  // Messages and the camera are at the top. The registration form is longer
+  // than the screen, so its lower buttons would seem to do nothing.
+  const top = () => scroll.current?.scrollTo({ y: 0, animated: false });
+  // The form replaces the scan controls, so both are read from the start.
+  useEffect(() => top(), [register, link]);
+  const unsaved =
+    (register &&
+      (sku !== code ||
+        !!category ||
+        medicine ||
+        [name, unit, ...Object.values(meta)].some((v) => v.trim()) ||
+        Object.values(photos).some(Boolean))) ||
+    (link && (!!linkProduct || !!linkSearch.trim()));
   const canCreate = session.permissions.some(
     (p) => p === "*" || p === "catalog",
   );
@@ -160,10 +197,17 @@ export default function SmartScanner({
     try {
       await task();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        // A request can outlive this screen. It must not end a later session.
+        if (mounted.current) exit(sessionEnded);
+        return;
+      }
       setError(e instanceof Error ? e.message : "ทำรายการไม่สำเร็จ");
+      top();
     } finally {
       lock.current = false;
       setBusy(false);
+      setSaving(false);
     }
   }
   async function lookup(raw: string, kind: string, scanned = false) {
@@ -178,13 +222,22 @@ export default function SmartScanner({
     if (!continuous) setCamera(false);
     if (scanned) Vibration.vibrate(80);
     await run(async () => {
-      const next = (await session.management(
-        branch.branch_id,
-        "products/scan",
-        "GET",
-        { barcode, type: kind },
-        randomUUID(),
-      )) as Result;
+      const next = (await session
+        .management(
+          branch.branch_id,
+          "products/scan",
+          "GET",
+          { barcode, type: kind },
+          randomUUID(),
+        )
+        .catch((e) => {
+          // The camera ignores a code it has just reported. A network or server
+          // fault must not leave that label unscannable; a rejected code stays so.
+          const refused =
+            e instanceof ApiError && e.status !== 429 && e.status < 500;
+          if (scanned && !refused) gate.current.release();
+          throw e;
+        })) as Result;
       setResult(next);
       setHistory((h) =>
         [barcode + " · " + (next.product?.name ?? "ไม่พบสินค้า"), ...h].slice(
@@ -211,6 +264,8 @@ export default function SmartScanner({
       setCamera(true);
     } catch {
       setError("เปิดกล้องไม่ได้");
+    } finally {
+      top();
     }
   }
   function capture() {
@@ -242,6 +297,7 @@ export default function SmartScanner({
       setPhotos({});
       setSuggestions(undefined);
       setReview(false);
+      setLeaving(false);
       setRegister(true);
     });
   }
@@ -264,8 +320,14 @@ export default function SmartScanner({
       const body={barcode:code,type,product_id:linkProduct.id,...(linkPackage?{unit:packageName.trim(),factor:packageFactor.trim()}:{unit_id:linkUnit})};
       const fingerprint=JSON.stringify(body);
       if(retry.current.body!==fingerprint)retry.current={body:fingerprint,key:randomUUID()};
+      // Linking a barcode is a write, just like registering a product. Keep
+      // the screen open until the outcome is known; re-use the retry key.
+      setSaving(true);
       await session.management(branch.branch_id,"products/link-barcode","POST",body,retry.current.key);
+      setSaving(false);
       setLink(false);
+      setLeaving(false);
+      setResult(undefined);
       setResult(await session.management(branch.branch_id,"products/scan","GET",{barcode:code,type},randomUUID()) as Result);
     });
   }
@@ -309,6 +371,9 @@ export default function SmartScanner({
       const fingerprint = JSON.stringify(body);
       if (retry.current.body !== fingerprint)
         retry.current = { body: fingerprint, key: randomUUID() };
+      // Until the reply arrives nobody knows whether the product was stored, so
+      // this is the only request that keeps the user here.
+      setSaving(true);
       await session.management(
         branch.branch_id,
         "products/scan-register",
@@ -316,6 +381,7 @@ export default function SmartScanner({
         body,
         retry.current.key,
       );
+      setSaving(false);
       setRegister(false);
       setResult(undefined);
       const next = (await session.management(
@@ -330,10 +396,30 @@ export default function SmartScanner({
   }
   return (
     <ScrollView
+      ref={scroll}
       keyboardShouldPersistTaps="handled"
+      automaticallyAdjustKeyboardInsets
       contentContainerStyle={s.page}
     >
-      <Btn label="‹ กลับเมนู" action={close} disabled={busy} />
+      <Btn
+        label="‹ กลับเมนู"
+        action={() => (unsaved ? setLeaving(true) : close())}
+        disabled={saving}
+      />
+      {leaving && unsaved && (
+        <View style={s.card}>
+          <Text accessibilityRole="alert" style={{ color: "#a32b21" }}>
+            ยังไม่ได้บันทึกสินค้านี้ ถ้ากลับเมนูตอนนี้ ข้อมูลที่กรอกจะหาย
+          </Text>
+          <Btn label="กรอกต่อ" action={() => setLeaving(false)} />
+          <Btn
+            danger
+            label="ทิ้งข้อมูลแล้วกลับเมนู"
+            action={close}
+            disabled={saving}
+          />
+        </View>
+      )}
       <Text style={s.title}>สแกนสินค้า</Text>
       <Text style={s.text}>
         {branch.code} · {branch.name}
@@ -375,7 +461,8 @@ export default function SmartScanner({
             onBarcodeScanned={
               side || busy
                 ? undefined
-                : ({ data, type }) => void lookup(data, type, true)
+                : ({ data, type }) =>
+                    void lookup(data, symbology(data, type), true)
             }
             onMountError={() => {
               setCamera(false);
@@ -419,7 +506,7 @@ export default function SmartScanner({
           <View style={s.row}><Text>ตรวจสอบสินค้าจริงแล้ว</Text><Switch value={linkReview} onValueChange={setLinkReview}/></View>
           <Btn label="ยืนยันเชื่อมบาร์โค้ด" action={saveLink} disabled={busy||!linkReview||(!linkPackage&&!linkUnit)||(linkPackage&&!packageName.trim())}/>
         </>}
-        <Btn label="ยกเลิก" action={()=>setLink(false)} disabled={busy}/>
+        <Btn label="ยกเลิก" action={()=>{setLink(false);setLeaving(false)}} disabled={busy}/>
       </View>}
       {!register && !link && (
         <>
@@ -453,7 +540,7 @@ export default function SmartScanner({
               <Text>{result.barcode}</Text>
               {canCreate && (
                 <>
-                  <Btn label="เชื่อมกับสินค้าเดิมหรือเพิ่มหน่วยบรรจุ" action={()=>{setLink(true);setLinkProduct(undefined);setLinkReview(false);setLinkPackage(false);setLinkSearch("");setLinkProducts([])}} disabled={busy}/>
+                  <Btn label="เชื่อมกับสินค้าเดิมหรือเพิ่มหน่วยบรรจุ" action={()=>{setLink(true);setLeaving(false);setLinkProduct(undefined);setLinkUnits([]);setLinkUnit("");setLinkReview(false);setLinkPackage(false);setPackageName("");setPackageFactor("1");setLinkSearch("");setLinkProducts([])}} disabled={busy}/>
                   <Btn label="ลงทะเบียนสินค้าใหม่" action={begin} disabled={busy} />
                 </>
               )}

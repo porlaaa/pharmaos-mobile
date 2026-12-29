@@ -7,6 +7,7 @@ const webRequire = createRequire(
   path.resolve(__dirname, "../../frontend/package.json"),
 );
 const { chromium } = webRequire("@playwright/test");
+const { symbology } = require("../scanGate.ts");
 const { local } = require("../../backend/scripts/local.cjs");
 const { buildApp } = require("../../backend/dist/app.js");
 const origin = "http://127.0.0.1:35173";
@@ -66,6 +67,14 @@ async function workflow(browser, owner) {
   await mobile.goto(origin + "/mobile");
   const fill = (label, value) =>
     mobile.getByLabel(label, { exact: true }).fill(value);
+  const value = (label) =>
+    mobile.getByLabel(label, { exact: true }).inputValue();
+  const assertOnScreen = async (locator) => {
+    await locator.waitFor();
+    const box = await locator.boundingBox();
+    const { height } = mobile.viewportSize();
+    assert.ok(box.y >= 0 && box.y + box.height <= height, JSON.stringify(box));
+  };
   await fill("รหัสองค์กร", org_id);
   await fill("ชื่อผู้ใช้", "demo-1");
   await fill("รหัสผ่าน", password);
@@ -78,8 +87,18 @@ async function workflow(browser, owner) {
   await button(mobile, "ของใช้").click();
   await button(mobile, "บันทึกสินค้า").click();
   await mobile.getByText(/ยังยืนยันผลไม่ได้/).waitFor();
-  await button(mobile, "บันทึกสินค้า").click();
+  // The second half of a double tap lands after the form has closed. It must not
+  // open the module shortcut that takes the place of the save button.
+  const save = button(mobile, "บันทึกสินค้า");
+  await save.scrollIntoViewIfNeeded();
+  const box = await save.boundingBox();
+  const tap = () =>
+    mobile.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await tap();
+  await save.waitFor({ state: "detached" });
+  await tap();
   await visible(mobile, name);
+  assert.equal(await mobile.locator("iframe").count(), 0);
   assert.ok(keys[0]);
   assert.deepEqual(keys, [keys[0], keys[0], keys[0]]);
   const stored = async () =>
@@ -136,17 +155,47 @@ async function workflow(browser, owner) {
     "PASS Web search + authorized edit, same product ID, Expo refresh",
   );
   await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
-  await fill("กรอกบาร์โค้ด", "4066447835229");
-  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  // Earlier scans of the round make the page longer than a small screen.
+  for (const barcode of ["DEMO-1", "DEMO-2", "DEMO-3", "4066447835229"]) {
+    await fill("กรอกบาร์โค้ด", barcode);
+    await button(mobile, "ค้นหาบาร์โค้ด").click();
+    await mobile.getByText(barcode + " · ").first().waitFor();
+  }
   await visible(mobile, "ไม่พบสินค้า");
   await button(mobile, "ลงทะเบียนสินค้าใหม่").click();
+  // Reopened from its last button, the form starts at its title again.
+  await mobile.setViewportSize({ width: 320, height: 548 });
+  await button(mobile, "ยกเลิก").click();
+  await button(mobile, "ลงทะเบียนสินค้าใหม่").click();
+  await assertOnScreen(mobile.getByText("ลงทะเบียนสินค้า", { exact: true }));
+  await mobile.setViewportSize({ width: 390, height: 844 });
   await fill("ชื่อสินค้า", "Mivolis Narbenpflege");
   await fill("หน่วยฐาน", "tube");
+  // Leaving an unsaved registration asks first, and a double tap is no answer.
+  await button(mobile, "‹ กลับเมนู").dblclick();
+  await assertOnScreen(mobile.getByText(/ยังไม่ได้บันทึกสินค้านี้/));
+  await button(mobile, "กรอกต่อ").click();
+  assert.equal(await value("ชื่อสินค้า"), "Mivolis Narbenpflege");
   await button(mobile, "ของใช้").click();
+  // The form is longer than the screen and the save button is at its end.
+  await fill("SKU", sku);
+  await mobile.getByRole("switch").last().click();
+  await button(mobile, "บันทึกสินค้า").click();
+  await assertOnScreen(mobile.getByText(/รหัสสินค้าหรือบาร์โค้ดซ้ำ/));
+  await fill("SKU", "4066447835229");
   await fill("แบรนด์", "Mivolis");
   await fill("ขนาดบรรจุ", "30 ml");
   await fill("ประเทศผู้ผลิต", "Germany");
   await mobile.getByRole("switch").last().click();
+  // Leaving while the product is being stored would hide the outcome.
+  await mobile.route(
+    /\/api\/v1\/products\/scan-register/,
+    async (route) => {
+      assert.ok(await button(mobile, "‹ กลับเมนู").isDisabled());
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await button(mobile, "บันทึกสินค้า").click();
   await visible(mobile, "Mivolis Narbenpflege");
   await fill("กรอกบาร์โค้ด","MOBILE-NEW-ALIAS");
@@ -157,9 +206,22 @@ async function workflow(browser, owner) {
   await button(mobile,"Mivolis Narbenpflege · 4066447835229").click();
   await mobile.getByRole("button",{name:/tube × 1/}).click();
   await mobile.getByRole("switch").last().click();
+  await mobile.route(
+    /\/api\/v1\/products\/link-barcode/,
+    async (route) => {
+      assert.ok(await button(mobile, "‹ กลับเมนู").isDisabled());
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await button(mobile,"ยืนยันเชื่อมบาร์โค้ด").click();
   await visible(mobile,"Mivolis Narbenpflege");
-  assert.equal((await owner.query("select b.unit_id from product_barcodes b where barcode in ('MOBILE-NEW-ALIAS','4066447835229')")).rows.length,2);
+  const aliases = (await owner.query(
+    "select b.unit_id from product_barcodes b where org_id=$1 and barcode in ('MOBILE-NEW-ALIAS','4066447835229')",
+    [org_id],
+  )).rows;
+  assert.equal(aliases.length, 2);
+  assert.equal(aliases[0].unit_id, aliases[1].unit_id);
   console.log("PASS native scanner existing-unit barcode alias");
   await button(mobile, "‹ กลับเมนู").click();
   await web.getByLabel("ค้นหารายการ").fill("4066447835229");
@@ -168,6 +230,28 @@ async function workflow(browser, owner) {
   console.log(
     "PASS Smart scanner manual entry, unknown registration and Web consistency",
   );
+  // A slow lookup does not keep the user on the scan screen.
+  let answerScan;
+  const heldScan = new Promise((resolve) => (answerScan = resolve));
+  await mobile.route(
+    /\/api\/v1\/products\/scan\?/,
+    async (route) => {
+      await heldScan;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
+  await fill("กรอกบาร์โค้ด", "DEMO-1");
+  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  await button(mobile, "‹ กลับเมนู").click();
+  await visible(mobile, "ค้นหาสินค้าด่วน");
+  answerScan();
+  console.log("PASS leaving the scan screen during a slow lookup");
+  // The quick list must still match its search field after leaving a screen.
+  await fill("ค้นหาชื่อสินค้า สารสำคัญ หรือ SKU", sku);
+  await button(mobile, "ค้นหา").click();
+  await visible(mobile, updated);
   const errors = [];
   mobile.on("pageerror", (e) => errors.push(e.message.slice(0, 140)));
   const failed = [];
@@ -274,6 +358,10 @@ async function workflow(browser, owner) {
     "PASS mobile product JSON validation, import and non-destructive archival",
   );
   await button(mobile, "‹ กลับเมนูบริหารร้าน · B1").click();
+  await mobile.getByText("กำลังค้นหา…").waitFor({ state: "detached" });
+  await visible(mobile, updated);
+  assert.equal(await mobile.getByText("สินค้าสมมติ 1", { exact: true }).count(), 0);
+  console.log("PASS quick list matches its search field after a module visit");
   await button(mobile, "เปิดภาพรวมพื้นที่ทำงาน").click();
   await visible(frame, "ภาพรวมร้านยา");
   assert.equal(await frame.locator('a[href^="/pos"]').count(), 0);
@@ -540,14 +628,45 @@ async function workflow(browser, owner) {
   console.log(
     "PASS cashier navigation, branch picker and create action hidden",
   );
+  // A restart keeps the organization ID and nothing else.
   await mobile.reload();
-  await fill("รหัสองค์กร", org_id);
+  assert.equal(await value("รหัสองค์กร"), org_id);
+  assert.equal(await value("ชื่อผู้ใช้"), "");
   await fill("ชื่อผู้ใช้", "demo-1");
   await fill("รหัสผ่าน", password);
+  // The rate limiter replies in plain text, which is not a network fault.
+  await mobile.route(
+    api + "auth/login",
+    (route) =>
+      route.fulfill({
+        status: 429,
+        contentType: "text/html",
+        body: "Too many requests, please try again later.",
+      }),
+    { times: 1 },
+  );
   await button(mobile, "เข้าสู่ระบบ").click();
+  await mobile.getByText(/ใช้งานถี่เกินไป/).waitFor();
+  await button(mobile, "เข้าสู่ระบบ").click();
+  // Module shortcuts work while the quick list is still loading.
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await mobile.route(
+    /\/api\/v1\/products\?/,
+    async (route) => {
+      await held;
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await button(mobile, "B1 · สาขาจำลอง 1").click();
   await button(mobile, "บริหารกลุ่มกิจการ").click();
   await button(mobile, "เปิดโมดูล พนักงานและสิทธิ์").click();
+  await button(frame, "ผู้ใช้").waitFor();
+  release();
+  console.log(
+    "PASS remembered organization, rate limit message and launcher on a slow network",
+  );
   await button(frame, "ผู้ใช้").click();
   await frame.getByLabel("ค้นหารายการ").fill("limited");
   await visible(frame, "limited");
@@ -565,6 +684,95 @@ async function workflow(browser, owner) {
   console.log(
     "PASS mobile administrator disables another user without deleting history",
   );
+  await frame.getByLabel("สาขา", { exact: true }).selectOption({ index: 1 });
+  await mobile.getByRole("button", { name: /บริหารร้าน · B2$/ }).waitFor();
+  await button(frame, "ผู้ใช้").waitFor();
+  console.log("PASS branch switch keeps the opened module");
+  // Signing out on another device ends this session with an explanation.
+  await mobile.route(
+    /\/api\/v1\/admin\/roles/,
+    async (route) => {
+      await owner.query(
+        "update user_sessions set revoked_at=now() where revoked_at is null",
+      );
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await button(frame, "บทบาท").click();
+  await mobile.getByText(/มีการออกจากระบบทุกเครื่อง/).waitFor();
+  assert.equal(await mobile.locator("iframe").count(), 0);
+  await fill("รหัสผ่าน", password);
+  await button(mobile, "เข้าสู่ระบบ").click();
+  await button(mobile, "B1 · สาขาจำลอง 1").click();
+  await button(mobile, "สแกนสินค้าอัจฉริยะ").click();
+  await fill("กรอกบาร์โค้ด", "DEMO-1");
+  await owner.query(
+    "update user_sessions set revoked_at=now() where revoked_at is null",
+  );
+  await button(mobile, "ค้นหาบาร์โค้ด").click();
+  await mobile.getByText(/มีการออกจากระบบทุกเครื่อง/).waitFor();
+  assert.equal(await button(mobile, "ค้นหาบาร์โค้ด").count(), 0);
+  console.log("PASS ended session returns to sign-in with a reason");
+  // A successful search clears the message of an earlier failure.
+  const alert = mobile.getByRole("alert");
+  await fill("รหัสผ่าน", password);
+  await button(mobile, "เข้าสู่ระบบ").click();
+  await button(mobile, "B1 · สาขาจำลอง 1").click();
+  await mobile.route(/\/api\/v1\/categories/, (route) => route.abort(), {
+    times: 1,
+  });
+  await button(mobile, "+ เพิ่มสินค้า").click();
+  await alert.waitFor();
+  await button(mobile, "ค้นหา").click();
+  await alert.waitFor({ state: "detached" });
+  // A failed "load more" is reported on screen, next to the button.
+  const firstPage = Array.from({ length: 30 }, (_, i) => ({
+    id: randomUUID(),
+    name: "สินค้า " + i,
+    sku: "MORE-" + i,
+    base_unit: "ชิ้น",
+  }));
+  await mobile.route(
+    /\/api\/v1\/products\?/,
+    (route) =>
+      route.request().url().includes("offset=0")
+        ? route.fulfill({ json: firstPage })
+        : route.abort(),
+    { times: 2 },
+  );
+  await button(mobile, "ค้นหา").click();
+  await button(mobile, "โหลดเพิ่ม").click();
+  await assertOnScreen(alert);
+  console.log("PASS search failures are shown where the user tapped");
+  // A reply that outlives the management screen cannot end the next session.
+  let answer;
+  const late = new Promise((resolve) => (answer = resolve));
+  await button(mobile, "เปิดโมดูล พนักงานและสิทธิ์").click();
+  await button(frame, "ผู้ใช้").waitFor();
+  await mobile.route(
+    /\/api\/v1\/admin\/roles/,
+    async (route) => {
+      await late;
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await button(frame, "บทบาท").click();
+  await mobile.getByRole("button", { name: /กลับเมนูบริหารร้าน/ }).click();
+  await button(mobile, "ออกทุกเครื่อง").click();
+  await fill("ชื่อผู้ใช้", "demo-1");
+  await fill("รหัสผ่าน", password);
+  await button(mobile, "เข้าสู่ระบบ").click();
+  const branches = mobile.getByText("เลือกสาขา", { exact: true });
+  await branches.waitFor();
+  const refused = mobile.waitForResponse(/\/api\/v1\/auth\/refresh/);
+  answer();
+  await refused;
+  await mobile.waitForTimeout(300);
+  assert.ok(await branches.isVisible());
+  assert.equal(await alert.count(), 0);
+  console.log("PASS late reply of an old session keeps the new session");
 }
 
 async function boundaries(owner, org_id, branch, category_id) {
@@ -607,6 +815,11 @@ async function boundaries(owner, org_id, branch, category_id) {
     rows: [{ id: other }],
   } = await owner.query("select id from branches where code=$1", ["B2"]);
   assert.equal((await call(limited, branch, "products")).status, 200);
+  // A UPC-A label as iOS reports it: 12 digits with the EAN-13 type.
+  const scan = (type) =>
+    call(limited, branch, "products/scan?barcode=012345678905&type=" + type);
+  assert.equal((await scan("ean13")).status, 400);
+  assert.equal((await scan(symbology("012345678905", "ean13"))).status, 200);
   for (const path of [
     "admin/users",
     "admin/audit_logs",

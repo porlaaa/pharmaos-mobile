@@ -37,13 +37,21 @@ const errors: Record<string, string> = {
   idempotency_conflict: "คำขอเดิมมีข้อมูลต่างกัน กรุณาตรวจสอบสินค้า",
   business_rule: "กรุณาตรวจสอบหมวดหมู่และข้อมูลสินค้า",
 };
+export const sessionEnded =
+  "เซสชันหมดอายุ หรือมีการออกจากระบบทุกเครื่อง กรุณาเข้าสู่ระบบอีกครั้ง";
+// Rate limiters and gateways reply without one of the codes above.
+function statusMessage(status: number) {
+  if (status === 429) return "มีการใช้งานถี่เกินไป กรุณารอประมาณ 1 นาทีแล้วลองใหม่";
+  if (status >= 500) return "ระบบขัดข้องชั่วคราว กรุณารอสักครู่แล้วลองอีกครั้ง";
+  return "ทำรายการไม่สำเร็จ กรุณาลองใหม่";
+}
 export class ApiError extends Error {
   constructor(
     readonly status: number,
-    code: string,
-    readonly details?: object,
+    code = "",
+    readonly details: object = {},
   ) {
-    super(errors[code] ?? "ทำรายการไม่สำเร็จ กรุณาลองใหม่");
+    super(errors[code] ?? statusMessage(status));
   }
 }
 async function request<T>(
@@ -70,8 +78,12 @@ async function request<T>(
       body: JSON.stringify(body),
       signal: controller.signal,
     });
-    const result = await response.json();
-    if (!response.ok) throw new ApiError(response.status, result.error, result);
+    // Rate limits and gateway errors arrive as plain text or HTML. Keep their
+    // status instead of reporting an unreadable body as a network fault.
+    const result = await response.json().catch(() => undefined);
+    if (!response.ok)
+      throw new ApiError(response.status, result?.error, result ?? undefined);
+    if (result === undefined) throw new Error("Unreadable response");
     return result;
   } catch (error) {
     if (error instanceof ApiError) throw error;
@@ -89,7 +101,7 @@ async function request<T>(
   }
 }
 
-// Each login owns its tokens and retry state. The UI serializes actions.
+// Each login owns its tokens and retry state. Concurrent calls share one refresh.
 export async function login(org_id: string, subject: string, password: string) {
   if (__DEV__ && Platform.OS !== "web") {
     const health = await request<{ status: string }>("health/ready");

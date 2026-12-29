@@ -9,6 +9,11 @@ export function createScanGate(cooldownMs = 2000) {
       last = "";
       seen.clear();
     },
+    /** Lets the last code be scanned again, once the cooldown has passed. */
+    release(now = Date.now()) {
+      seen.set(last, now);
+      last = "";
+    },
     accept(code: string, now = Date.now()) {
       if (!code || last === code) return false;
       const at = seen.get(code);
@@ -20,4 +25,11 @@ export function createScanGate(cooldownMs = 2000) {
       return true;
     },
   };
+}
+
+/** iOS reports a UPC-A label as EAN-13 without its leading zero. The API checks
+ * the number of digits against the type.
+ */
+export function symbology(code: string, type: string) {
+  return type === "ean13" && code.length === 12 ? "upc_a" : type;
 }
