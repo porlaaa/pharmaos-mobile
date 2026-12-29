@@ -38,10 +38,16 @@ if (chunks.length !== 1 || !css)
   throw Error("Expected a self-contained management bundle");
 const style =
   css.source + readFileSync(new URL("./touch.css", import.meta.url), "utf8");
+// Phone-only behaviour, next to the phone-only styles above.
+const touch = ts.transpileModule(readFileSync(new URL("./touch.ts", import.meta.url), "utf8"), {
+  compilerOptions: { target: ts.ScriptTarget.ES2020 },
+}).outputText;
 const html =
   '<!doctype html><html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob:; font-src data:; base-uri \'none\'; form-action \'none\'"><style>' +
   style +
   '</style></head><body><div id="root"></div><script>' +
+  touch +
+  "</script><script>" +
   chunks[0].code.replace(/<\/script/gi, "<\\/script") +
   "</script></body></html>";
 writeFileSync(

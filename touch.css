@@ -35,6 +35,18 @@
     max-height: 92dvh;
     overflow-y: auto;
   }
+  .modal textarea {
+    width: 100%;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--card);
+  }
+  /* At the bottom, messages cover the confirm button of a form. */
+  [data-sonner-toaster][data-y-position="bottom"] {
+    top: 72px !important;
+    bottom: auto !important;
+  }
   aside {
     max-height: 100dvh;
     overflow-y: auto;

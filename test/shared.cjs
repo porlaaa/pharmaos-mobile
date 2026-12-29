@@ -440,8 +440,10 @@ async function workflow(browser, owner) {
       console.log("PASS Expo PO inline supplier and unknown barcode registration; original draft preserved");
       await po.getByLabel("ราคาต่อหน่วย").fill("5");
       await button(po, "ยืนยัน").click();
+      await button(mobile, "บันทึกใบสั่งซื้อ").click();
       await button(frame, "อนุมัติ").first().click();
       await button(po, "ยืนยัน").click();
+      await button(mobile, "อนุมัติใบสั่งซื้อ").click();
       await po.waitFor({ state: "hidden" });
       await button(frame, "อนุมัติ").first().waitFor({ state: "hidden" });
       await button(frame, "รายละเอียด").first().click();

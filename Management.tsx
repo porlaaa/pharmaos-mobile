@@ -15,6 +15,9 @@ import { CameraView, useCameraPermissions } from "expo-camera";
 import { ApiError, sessionEnded, type Branch, type Session } from "./api";
 import Frame, { output } from "./Frame";
 import bundle from "./management.json";
+import Confirm, { type Asked, type Question } from "./Confirm";
+import Picker, { type Choice, type Picking } from "./Picker";
+import { createPurchasing, type Row } from "./purchasing";
 
 type Reply = (response: object) => void;
 export type FrameProps = {
@@ -30,6 +33,9 @@ type Props = {
   exit: (reason?: string) => void;
 };
 const routes = new Set(bundle.routes);
+// The page stops waiting for an answer after 120 seconds. Give up earlier, so
+// that an order is never sent after its form has reported a failure.
+const REVIEW_LIMIT_MS = 90000;
 export default function Management({
   session,
   branch,
@@ -73,6 +79,79 @@ export default function Management({
       setNote("เปิดกล้องไม่ได้ กรุณากรอกรหัสเอง");
     }
   }
+  const [asked, setAsked] = useState<Asked>();
+  const [picking, setPicking] = useState<Picking>();
+  const unsaved = useRef(false);
+  const reviewing = useRef(false);
+  const sending = useRef(0);
+  const leaving = useRef(false);
+  const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
+  const [purchasing] = useState(() =>
+    createPurchasing({
+      get: (path, data) => session.management(branch.branch_id, path, "GET", data, ""),
+      can: (scope) => session.permissions.some((p) => p === "*" || p === scope),
+      employee: session.profile.employee,
+      branches: session.branches,
+    }),
+  );
+  // One question at a time. A second one replacing the first would change the
+  // meaning of the button under the user's finger.
+  function ask(question: Question, deadline?: number) {
+    const show = () =>
+      new Promise<"yes" | "no" | "late">((resolve) => {
+        let settled = false;
+        const settle = (result: "yes" | "no" | "late") => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          setAsked(undefined);
+          resolve(result);
+        };
+        const timer =
+          deadline === undefined ? undefined : setTimeout(() => settle("late"), deadline - Date.now());
+        setAsked({ ...question, answer: (accepted) => settle(accepted ? "yes" : "no") });
+      });
+    const answer = lastQuestion.current.then(show);
+    lastQuestion.current = answer;
+    return answer;
+  }
+  async function leave() {
+    if (leaving.current) return;
+    leaving.current = true;
+    const question = sending.current
+      ? {
+          title: "กำลังส่งรายการ",
+          facts: [["ถ้าออกตอนนี้", "รายการอาจถูกบันทึกไปแล้ว ให้ตรวจในรายการก่อนทำซ้ำ"]] as [string, string][],
+          confirm: "ออกเลย",
+          cancel: "รอผลก่อน",
+        }
+      : unsaved.current && {
+          title: "ข้อมูลที่กรอกยังไม่ได้บันทึก",
+          confirm: "ออกโดยไม่บันทึก",
+          cancel: "กลับไปกรอกต่อ",
+        };
+    const out = !question || (await ask({ ...question, danger: true })) === "yes";
+    leaving.current = false;
+    if (out) close();
+  }
+  // Orders are shown in full before they are sent. Anything but a clear yes
+  // leaves the form as it was, with the same idempotency key.
+  async function reviewed(path: string, data: Row) {
+    const deadline = Date.now() + REVIEW_LIMIT_MS;
+    reviewing.current = true;
+    try {
+      const question = await purchasing.review(path, data);
+      const answer = question && (await ask(question, deadline));
+      if (answer === "late") throw Error("หมดเวลาตรวจทาน ยังไม่ได้บันทึก กรุณากดยืนยันอีกครั้ง");
+      if (answer === "no") throw Error("ยังไม่ได้บันทึก กดยืนยันอีกครั้งเมื่อพร้อม");
+    } finally {
+      reviewing.current = false;
+    }
+  }
+  // Another sheet must not open over a review, or change the form behind it.
+  function requireIdle() {
+    if (reviewing.current || sending.current) throw Error("กำลังส่งรายการ กรุณารอสักครู่");
+  }
   async function receive(raw: string, reply: Reply) {
     let id;
     try {
@@ -109,12 +188,34 @@ export default function Management({
         }
         case "scan":
           if (pending.current) throw Error("กำลังสแกน");
+          requireIdle();
           value = await new Promise((resolve) => {
             pending.current = resolve;
             setManual("");
             setNote("");
             show(true);
           });
+          break;
+        case "pick":
+          if (picking) throw Error("กำลังเลือกรายการ");
+          requireIdle();
+          value = await new Promise((resolve) => {
+            setPicking({
+              title: String(msg.title),
+              selected: String(msg.selected),
+              choices: (msg.choices as Choice[]).map(([value, label]) => [
+                value,
+                purchasing.unitLabel(value) ?? label,
+              ]),
+              done: (value) => {
+                setPicking(undefined);
+                resolve(value);
+              },
+            });
+          });
+          break;
+        case "unsaved":
+          unsaved.current = msg.open === true;
           break;
         case "csv":
         case "print":
@@ -138,13 +239,19 @@ export default function Management({
               !wholesale.current.has(data?.sale_id))
           )
             throw Error("ไม่รองรับรายการนี้บนมือถือ");
-          const result = (await session.management(
-            branch.branch_id,
-            path,
-            method,
-            data,
-            key,
-          )) as { id?: string; sale?: { id: string; wholesale_id?: string } };
+          const write = async () => {
+            if (method === "POST") await reviewed(path, data);
+            // A price check runs whenever a cart changes and stores nothing.
+            const stores = path === "pos/validate" ? 0 : 1;
+            sending.current += stores;
+            return session
+              .management(branch.branch_id, path, method, purchasing.tidy(path, data), key)
+              .finally(() => (sending.current -= stores));
+          };
+          const result = (await (method === "GET" ? purchasing.read(path, data) : write())) as {
+            id?: string;
+            sale?: { id: string; wholesale_id?: string };
+          };
           if (path === "wholesale/orders" && method === "POST" && result?.id)
             wholesale.current.add(result.id);
           if (
@@ -178,7 +285,7 @@ export default function Management({
     <View style={{ flex: 1 }}>
       <Pressable
         accessibilityRole="button"
-        onPress={close}
+        onPress={() => void leave()}
         style={{ backgroundColor: "#075e57", padding: 12 }}
       >
         <Text style={{ color: "white", fontWeight: "600" }}>
@@ -186,6 +293,8 @@ export default function Management({
         </Text>
       </Pressable>
       <Frame receive={receive} />
+      <Confirm asked={asked} />
+      <Picker picking={picking} />
       <Modal visible={camera} onRequestClose={() => finish()}>
         <SafeAreaView style={{ flex: 1, backgroundColor: "#092d32" }}>
           {/* Keeps manual entry above the iOS keyboard while the camera is open. */}
