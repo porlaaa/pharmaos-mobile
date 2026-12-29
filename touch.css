@@ -106,6 +106,10 @@
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     gap: 8px;
   }
+  /* The id of a lot. Its name and number are on the card already. */
+  .scroll td[data-label="ล็อต"] {
+    display: none;
+  }
   .scroll td[data-label]::before {
     content: attr(data-label);
     color: var(--muted);

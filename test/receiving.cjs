@@ -2,7 +2,7 @@
 // do it. One of them has no inventory scope, like the built-in purchasing role.
 const assert = require("node:assert/strict");
 const { thaiDate, trim, unscaled } = require("../names.ts");
-const { start, button, doubleTap, includesAll } = require("./app.cjs");
+const { start, button, doubleTap, enterBarcode, includesAll, loseFirstAnswer } = require("./app.cjs");
 
 const MODULE = "จัดซื้อ";
 const PARA = "พาราเซตามอล 500 มิลลิกรัม ชนิดเม็ดเคลือบฟิล์ม (ยาสามัญประจำบ้าน)";
@@ -91,8 +91,7 @@ async function delivery({ page, frame }, supplier) {
   };
   const scan = async (index, code) => {
     await button(item(index), "สแกนบาร์โค้ดหน่วยบรรจุ").tap();
-    await page.getByLabel("รหัสบาร์โค้ดด้วยตนเอง").fill(code);
-    await button(page, "ใช้รหัสนี้").tap();
+    await enterBarcode(page, code);
   };
   const field = (index, name) => item(index).locator("input").nth(["quantity", "lot", "expiry"].indexOf(name));
   const fill = async (index, code, quantity, lot, expiry) => {
@@ -113,17 +112,6 @@ async function delivery({ page, frame }, supplier) {
   };
   await open();
   return { card, detail, form, review, open, scan, field, fill, submit, refused };
-}
-/** Collects the requests to one path. The first answer gets lost on the way. */
-async function loseFirstAnswer(page, path) {
-  const sent = [];
-  await page.route("**/api/v1/" + path, async (route) => {
-    sent.push(route.request().headers()["idempotency-key"]);
-    if (sent.length > 1) return route.continue();
-    await route.fetch();
-    await route.abort("failed");
-  });
-  return sent;
 }
 
 async function batch(app) {
@@ -295,6 +283,18 @@ async function keeper(app) {
   const back = () => page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({ id: "back" }, "*"));
   await button(detail, BATCH).tap();
   await fill(0, "8850001", "4", "PC-1", "2028-11-30");
+  await scan(0, "8850099");
+  await unknown.waitFor();
+  // The page has loaded a hundred products, and this one is not among them.
+  await unknown.getByLabel("สินค้า", { exact: true }).tap();
+  await review.getByRole("textbox").fill("อะม็อก");
+  await review.getByRole("button").nth(1).tap();
+  await review.waitFor({ state: "hidden" });
+  await page.waitForTimeout(500);
+  assert.match(await unknown.getByLabel("สินค้า", { exact: true }).evaluate((select) => select.selectedOptions[0].text), /^อะม็อกซีซิลลิน/);
+  await button(unknown, "ปิด").tap();
+  await button(review, "ปิดโดยไม่บันทึก").tap();
+  await unknown.waitFor({ state: "hidden" });
   await scan(0, "8850099");
   await unknown.waitFor();
   await back(); // Nothing is typed in the dialog on top, so it just closes.

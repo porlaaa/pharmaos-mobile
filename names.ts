@@ -1,7 +1,7 @@
 // Lists and writes carry ids only. On a phone the shared table shows them as
 // two-line UUIDs, so nobody can tell what is being approved or received. This is
-// the book of names behind purchasing.ts and receiving.ts, with the number and
-// date formats they share. It can go once the API returns names itself.
+// the book of names behind purchasing.ts, receiving.ts and stock.ts, with the
+// number and date formats they share. It can go once the API returns names itself.
 
 export type Row = Record<string, any>;
 export type Unit = { name: string; unit: string; factor: string };
@@ -20,10 +20,11 @@ export type List = {
 };
 
 const LARGEST_PAGE = 500;
+const FEW = 20; // More missing names than this are read in pages, not one by one.
 // These lists grow without end, and the newest rows are the ones asked about.
 const RECENT: Record<string, number> = { batches: 100, purchases: 100 };
 
-const isId = (value: unknown) =>
+export const isId = (value: unknown) =>
   typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 // The list search matches these first characters too.
 export const short = (value: string) => (isId(value) ? value.slice(0, 8) : value);
@@ -67,13 +68,27 @@ export function thaiDate(date: string) {
 
 export const column = (rows: Row[], key: string): string[] => [...new Set(rows.map((row) => row[key]))];
 
+/** 2026-12-29T11:30:00Z → 29 ธ.ค. 2569 18:30, in Thai time whatever the phone says. */
+export function thaiTime(moment: string) {
+  const local = new Date(new Date(moment).getTime() + 7 * 3600000).toISOString();
+  return thaiDate(local.slice(0, 10)).replace(/ \(.*/, "") + " " + local.slice(11, 16);
+}
+
+export type Fact = [label: string, value: string];
+export const SENT_BEFORE: Fact = [
+  "ส่งซ้ำ",
+  "รอบก่อนอาจบันทึกไปแล้ว ถ้าข้อมูลเหมือนเดิม ระบบจะไม่บันทึกซ้ำ",
+];
+
+export type Lot = { id: string; product_id: string; lot: string; expires_on: string };
+type Product = { name: string; base?: string; largest: Unit };
 export type Names = ReturnType<typeof createNames>;
 export function createNames({ get, can, employee, user, branches }: Access) {
   const names = new Map<string, string>();
   const units = new Map<string, Unit>();
-  const products = new Map<string, { name: string; base?: string }>();
+  const products = new Map<string, Product>(); // In the order of their SKU.
   const orders = new Map<string, Row>();
-  const lots = new Map<string, { lot: string; expires_on: string }>();
+  const lots = new Map<string, Lot>();
   const lines = new Map<string, Row>();
   const books = [names, units, products, orders, lots];
   const loads = new Map<string, Promise<unknown>>();
@@ -85,10 +100,15 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     "admin/employees": (row) => names.set(row.id, row.name).set(row.user_id, row.name),
     "workspace/units": ({ id, product_id, name, unit, factor }) => {
       units.set(id, { name, unit, factor });
-      const base = Number(factor) === 1 ? unit : products.get(product_id)?.base;
-      products.set(product_id, { name, base });
+      const known = products.get(product_id);
+      products.set(product_id, {
+        name,
+        base: Number(factor) === 1 ? unit : known?.base,
+        largest: known && Number(known.largest.factor) > Number(factor) ? known.largest : { name, unit, factor },
+      });
     },
     warehouses: (row) => {
+      if (row.central) depot.id = row.id;
       const place = row.central
         ? "คลังกลาง"
         : branches.find((b) => b.branch_id === row.branch_id)?.name;
@@ -96,8 +116,9 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     },
     purchases: (row) => orders.set(row.id, row),
     "purchases/lines": (row) => lines.set(row.id, row),
-    batches: (row) => lots.set(row.id, row as { lot: string; expires_on: string }),
+    batches: (row) => lots.set(row.id, row as Lot),
   };
+  const depot: { id?: string } = {}; // There is one central warehouse at most.
   async function load(path: string, data?: Row): Promise<any> {
     // The list of warehouses needs the inventory scope. A buyer without it still
     // reads the branch's own warehouses with the workspace, and may order for them.
@@ -124,9 +145,16 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     const whole = path === "workspace/units"; // The only list without pages.
     if (missing().length)
       await once(path, () => load(path, whole ? undefined : { limit: RECENT[path] ?? LARGEST_PAGE }));
-    const left = missing();
-    if (whole && left.length) await once(path + left, () => load(path));
-    else await Promise.all(left.map((id) => once(path + id, () => load(path, { q: id, limit: 1 }))));
+    if (whole) {
+      const left = missing();
+      if (left.length) await once(path + left, () => load(path));
+      return;
+    }
+    for (let offset = 0, full = true; full && missing().length > FEW; offset += LARGEST_PAGE) {
+      const page = await once(path + offset, () => load(path, { limit: LARGEST_PAGE, offset }));
+      full = (page as Row[]).length === LARGEST_PAGE;
+    }
+    await Promise.all(missing().map((id) => once(path + id, () => load(path, { q: id, limit: 1 }))));
   }
   async function one(path: string, id: string) {
     const [row] = await get(path, { q: id, limit: 1 });
@@ -148,5 +176,15 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   const inBase = (quantity: string, product_id: string) =>
     plain(quantity) + " " + (products.get(product_id)?.base ?? "หน่วยฐาน");
 
-  return { load, once, need, one, name, person, pack, unitLabel, inBase, units, products, orders, lots, lines };
+  /** The same amount in the largest pack: เท่ากับ 0.03 × กล่อง (100 หน่วยฐาน). */
+  const inPacks = (quantity: string, product_id: string) => {
+    const largest = products.get(product_id)?.largest;
+    if (!largest || Number(largest.factor) <= 1) return "";
+    return "เท่ากับ " + plain((Number(quantity) / Number(largest.factor)).toFixed(4)) + " × " + pack(largest);
+  };
+
+  return {
+    load, once, need, one, name, person, pack, unitLabel, inBase, inPacks,
+    units, products, orders, lots, lines, depot,
+  };
 }

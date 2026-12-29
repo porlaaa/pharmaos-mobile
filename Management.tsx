@@ -208,24 +208,23 @@ export default function Management({
             show(true);
           });
           break;
-        case "pick":
+        case "pick": {
           if (picking) throw Error("กำลังเลือกรายการ");
           requireIdle();
+          const choices = await purchasing.choices(msg.choices as Choice[], msg.findable === true);
           value = await new Promise((resolve) => {
             setPicking({
               title: String(msg.title),
               selected: String(msg.selected),
-              choices: (msg.choices as Choice[]).map(([value, label]) => [
-                value,
-                purchasing.unitLabel(value) ?? label,
-              ]),
+              choices,
               done: (value) => {
                 setPicking(undefined);
-                resolve(value);
+                resolve(value === undefined ? value : { value, text: choices.find(([id]) => id === value)?.[1] });
               },
             });
           });
           break;
+        }
         case "unsaved":
           unsaved.current = msg.open === true;
           break;

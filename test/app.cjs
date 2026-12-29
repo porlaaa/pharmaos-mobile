@@ -28,12 +28,45 @@ async function doubleTap(page, target) {
   for (let taps = 0; taps < 2; taps++) await page.touchscreen.tap(x + width / 2, y + height / 2);
 }
 
+/** Types a barcode into the scan sheet of the app. */
+async function enterBarcode(page, code) {
+  await button(page, "เปิดกล้องสแกนบาร์โค้ด").waitFor();
+  // Only in a browser the new sheet takes the focus for itself a moment later.
+  await page.waitForTimeout(400);
+  await page.getByLabel("รหัสบาร์โค้ดด้วยตนเอง").fill(code);
+  await button(page, "ใช้รหัสนี้").tap();
+}
+/** Collects the requests to one path. The first answer gets lost on the way. */
+async function loseFirstAnswer(page, path) {
+  const sent = [];
+  await page.route("**/api/v1/" + path, async (route) => {
+    sent.push(route.request().headers()["idempotency-key"]);
+    if (sent.length > 1) return route.continue();
+    await route.fetch();
+    await route.abort("failed");
+  });
+  return sent;
+}
+
+// The API takes 240 requests a minute from one address, and all phones share it.
+const limit = { remaining: Infinity, reset: 0 };
+/** Waits for the next minute when the API could refuse one of so many requests. */
+async function quota(requests) {
+  if (limit.remaining < requests)
+    await new Promise((resolve) => setTimeout(resolve, limit.reset * 1000 - Date.now() + 500));
+}
+
 function serve(apiPort) {
   return http.createServer((req, res) => {
     const { pathname } = new URL(req.url, "http://127.0.0.1");
     if (pathname.startsWith("/api/")) {
       const { method, headers, url } = req;
       const call = http.request({ host: "127.0.0.1", port: apiPort, path: url, method, headers }, (reply) => {
+        // Signing in has a limit of its own.
+        if (!pathname.startsWith("/api/v1/auth/")) {
+          limit.remaining = Number(reply.headers["x-ratelimit-remaining"]);
+          limit.reset = Number(reply.headers["x-ratelimit-reset"]);
+        }
         res.writeHead(reply.statusCode, reply.headers);
         reply.pipe(res);
       });
@@ -137,4 +170,4 @@ async function start() {
   }
   return { rows, api, signIn, phone, password, close };
 }
-module.exports = { start, button, doubleTap, includesAll, UUID };
+module.exports = { start, button, doubleTap, enterBarcode, includesAll, loseFirstAnswer, quota, UUID };

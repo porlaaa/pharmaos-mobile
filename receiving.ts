@@ -1,6 +1,6 @@
 import type { Question } from "./Confirm";
 import {
-  column, isQuantity, plain, scaled, short, thaiDate, trim, unscaled,
+  column, isQuantity, plain, scaled, SENT_BEFORE, short, thaiDate, trim, unscaled,
   type Access, type List, type Names, type Row,
 } from "./names";
 
@@ -155,10 +155,6 @@ export function createReceiving(book: Names, { can }: Access) {
     (Number(expires_on.slice(0, 4)) > new Date().getFullYear() + FAR_YEARS
       ? "\n⚠ ปีหมดอายุไกลผิดปกติ ตรวจว่ากรอกเป็นปี ค.ศ."
       : "");
-  const SENT_BEFORE: [string, string] = [
-    "ส่งซ้ำ",
-    "รอบก่อนอาจบันทึกไปแล้ว ถ้าข้อมูลเหมือนเดิม ระบบจะไม่รับเข้าซ้ำ",
-  ];
 
   async function review(path: string, data: Row, again: boolean): Promise<Question | undefined> {
     if (path === "purchases/receive-batch" || path === "purchases/receive") {

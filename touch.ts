@@ -34,18 +34,41 @@
     if (picking) return;
     picking = true;
     (document.activeElement as HTMLElement | null)?.blur(); // Put the keyboard away.
-    const value = await send("pick", {
+    // The page loads the start of a long list, and this field above it finds the rest.
+    const finder = [select.previousElementSibling, select.closest("label")?.previousElementSibling?.querySelector("input")]
+      .find((field): field is HTMLInputElement => field instanceof HTMLInputElement && /ค้นหา|SKU/.test(field.placeholder));
+    const picked = (await send("pick", {
       title: select.getAttribute("aria-label") ?? "เลือกรายการ",
       selected: select.value,
+      findable: !!finder,
       choices: Array.from(select.options)
         .filter((option) => !option.disabled && (option.value || select.value))
         .map((option) => [option.value, option.value ? option.text : "ไม่เลือก"]),
-    });
+    })) as { value: string; text: string } | undefined;
     picking = false;
     // Like the system menu: choosing the same entry is not a change.
-    if (typeof value !== "string" || value === select.value || !select.isConnected) return;
-    select.value = value;
+    if (!picked || picked.value === select.value || !select.isConnected) return;
+    if (finder) await load(select, finder, picked);
+    select.value = picked.value;
     select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+  /** Lets the page search for an entry that it has not loaded yet. */
+  function load(select: HTMLSelectElement, finder: HTMLInputElement, { value, text }: { value: string; text: string }) {
+    const here = () => Array.from(select.options).some((option) => option.value === value);
+    if (here()) return;
+    return new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => here() && done());
+      const timer = setTimeout(done, 8000);
+      function done() {
+        observer.disconnect();
+        clearTimeout(timer);
+        resolve();
+      }
+      observer.observe(select, { childList: true });
+      // React ignores a value that was set the usual way.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(finder, text);
+      finder.dispatchEvent(new Event("input", { bubbles: true }));
+    });
   }
   const longSelect = (event: Event) => {
     const select = (event.target as Element).closest?.("select");
@@ -108,13 +131,18 @@
       report();
     }
     // A line added by mistake cannot be removed, and its required fields would
-    // block the form. The app leaves blank lines out of the order.
+    // block the form. The app leaves blank lines out. An order has at least one
+    // line, while all lines of `additional` come on top of the first lot.
     else
-      button.form.querySelectorAll('.linebox:has([name^="items."])').forEach((line, index) => {
-        const fields = Array.from(line.querySelectorAll<HTMLInputElement | HTMLSelectElement>("select, input"));
-        const blank = index > 0 && fields.every((field) => !field.value);
-        for (const field of fields) field.required = !blank;
-      });
+      for (const [name, least] of [["items", 1], ["additional", 0]] as const)
+        button.form.querySelectorAll(`.linebox:has([name^="${name}."])`).forEach((line, index) => {
+          const fields = Array.from(line.querySelectorAll<HTMLInputElement | HTMLSelectElement>("select, input"));
+          const blank = index >= least && fields.every((field) => !field.value);
+          for (const field of fields) {
+            if (field.required) field.dataset.needed = ""; // Not every field is.
+            if ("needed" in field.dataset) field.required = !blank;
+          }
+        });
   }, true);
   let dialog = false;
   new MutationObserver(() => {

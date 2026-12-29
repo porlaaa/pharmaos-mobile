@@ -1,25 +1,30 @@
 import type { Question } from "./Confirm";
+import type { Choice } from "./Picker";
 import {
-  baht, column, createNames, isQuantity, lineTotal, plain, scaled, short, trim,
+  baht, column, createNames, isId, isQuantity, lineTotal, plain, scaled, short, trim,
   type Access, type List, type Row,
 } from "./names";
 import { createReceiving } from "./receiving";
+import { createStock } from "./stock";
 
-// Sits between the shared pages and the API: puts names in the purchasing lists
-// and describes each order for review before it is sent. Ids that later requests
-// need (row id, status, request bodies) are never changed.
+// Sits between the shared pages and the API: puts names in the lists and describes
+// what is about to be sent for review. Ids that later requests need (row id,
+// status, request bodies) are never changed. Orders are described here, goods that
+// arrive in receiving.ts and goods in the warehouse in stock.ts.
 
 const NAME_WAIT_MS = 4000; // Names are a help. They must not hold up a list.
+const PRODUCTS_LOADED = 100; // The pages load no more products than this.
 
 const isMoney = (value: unknown) => /^\d{1,12}(\.\d{1,2})?$/.test(String(value));
 
 export function createPurchasing(access: Access) {
   const book = createNames(access), { need, one, name, person, pack, unitLabel, units } = book;
   const { get, can } = access;
-  const receiving = createReceiving(book, access);
+  const receiving = createReceiving(book, access), stock = createStock(book, access);
 
   const lists: Record<string, List> = {
     ...receiving.lists,
+    ...stock.lists,
     purchases: {
       names: (rows) => [need("suppliers", column(rows, "supplier_id")), need("warehouses", column(rows, "warehouse_id"))],
       // Key order is reading order on the card. `name` is also the line that the
@@ -71,11 +76,12 @@ export function createPurchasing(access: Access) {
   };
 
   async function read(path: string, data?: Row) {
-    const rows = await book.load(path, data);
+    const rows = await (path === "inventory/balances" ? stock.balances(data!) : book.load(path, data));
     // The page offers the size of a scanned pack as the quantity to receive.
     if (path === "products/scan" && rows.product)
       return { ...rows, product: { ...rows.product, factor: trim(rows.product.factor) } };
-    const list = lists[path];
+    const view = data?.offset !== undefined ? "#tab" : isId(data?.q) ? "#scan" : "";
+    const list = lists[path + view] ?? lists[path];
     if (!list || !Array.isArray(rows) || !rows.length) return rows;
     if (list.names)
       await Promise.race([
@@ -106,7 +112,9 @@ export function createPurchasing(access: Access) {
   const filled = (item?: Partial<Line>) => !!(item?.unit_id || item?.quantity || item?.unit_price);
   /** Drops order lines that were added but never filled in. */
   const tidy = (path: string, data: Row): Row =>
-    path === "purchases" && Array.isArray(data?.items) ? { ...data, items: data.items.filter(filled) } : data;
+    path === "purchases" && Array.isArray(data?.items)
+      ? { ...data, items: data.items.filter(filled) }
+      : stock.tidy(path, data);
   // What the user is about to commit to. Undefined means nothing to review.
   // `again` is true when this very request was sent before and got no answer.
   async function review(path: string, data: Row, again = false): Promise<Question | undefined> {
@@ -182,8 +190,20 @@ export function createPurchasing(access: Access) {
         cancel: "ยังไม่อนุมัติ",
       };
     }
-    return receiving.review(path, data, again);
+    return (await receiving.review(path, data, again)) ?? stock.review(path, data, again);
   }
 
-  return { read, review, tidy, unitLabel };
+  /** What the searchable list offers, with full names for packs and lots. */
+  async function choices(offered: Choice[], findable: boolean): Promise<Choice[]> {
+    const named = offered.map(([id, text]): Choice => [id, unitLabel(id) ?? stock.lotLabel(id) ?? text]);
+    if (!findable || offered.length < PRODUCTS_LOADED) return named;
+    // A search among the first products would say that the others do not exist.
+    // The units name them all, and the page can find the one that is chosen.
+    await book.once("workspace/units", () => book.load("workspace/units")).catch(() => {});
+    const { products } = book, known = new Set(offered.map(([id]) => id));
+    if (!offered.some(([id]) => products.has(id))) return named;
+    const others = Array.from(products, ([id, { name }]): Choice => [id, name]).filter(([id]) => !known.has(id));
+    return [...named, ...others];
+  }
+  return { read, review, tidy, choices };
 }
