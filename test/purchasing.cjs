@@ -190,6 +190,14 @@ async function order(app) {
   await button(form, "ยืนยัน").tap();
   await doubleTap(page, save);
   await form.waitFor({ state: "hidden" });
+  // Messages stack up over the header, and a tap on one would hold it there.
+  const saved = frame.getByText("บันทึกเรียบร้อย");
+  await saved.waitFor();
+  const blocks = await saved.evaluate((text) => {
+    const { x, y, width, height } = text.getBoundingClientRect();
+    return !!document.elementFromPoint(x + width / 2, y + height / 2).closest("[data-sonner-toast]");
+  });
+  assert.equal(blocks, false, "a tap goes through a message to the button under it");
   assert.deepEqual(await ordersOf(app, "V3"), [
     { status: "draft", total: "1300.05", warehouse: "W0", items: 2 },
   ]);

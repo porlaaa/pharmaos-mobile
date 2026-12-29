@@ -47,6 +47,10 @@
     top: 72px !important;
     bottom: auto !important;
   }
+  /* Several messages stack up over the menu button. Let taps reach it. */
+  [data-sonner-toast] {
+    pointer-events: none !important;
+  }
   aside {
     max-height: 100dvh;
     overflow-y: auto;
