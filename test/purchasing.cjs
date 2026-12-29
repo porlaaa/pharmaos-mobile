@@ -34,8 +34,8 @@ async function prepare(app) {
     (await app.rows("select code,id from permissions")).map((r) => [r.code, r.id]),
   );
   for (const [subject, staff_no, name, permissions] of [
-    ["requester", "E61", "สมหญิง ผู้ขอซื้อ", ["read", "purchase", "inventory", "central"]],
-    ["approver", "E62", "สมชาย ผู้อนุมัติ", ["read", "purchase", "approve", "inventory", "central"]],
+    ["requester", "E61", "สมหญิง ผู้ขอซื้อ", ["read", "purchase", "inventory", "central", "catalog"]],
+    ["approver", "E62", "สมชาย ผู้อนุมัติ", ["read", "purchase", "approve", "inventory", "central", "finance"]],
     ["buyer", "E63", "สมศรี ผู้ซื้อ", ["read", "purchase"]],
   ]) {
     const { id: role_id } = await app.api("admin/roles", { code: subject }, admin);
@@ -86,10 +86,10 @@ async function doubleTap(page, target) {
   for (let taps = 0; taps < 2; taps++) await page.touchscreen.tap(x + width / 2, y + height / 2);
 }
 /** Searches the native list and takes the first result. */
-async function choose(page, select, words, expected) {
+async function choose(page, select, words, expected, title = "หน่วยสินค้า") {
   await doubleTap(page, select); // The second tap must not pick what is under it.
   const list = page.getByRole("dialog");
-  await list.getByLabel("ค้นหาหน่วยสินค้า", { exact: true }).fill(words);
+  await list.getByLabel("ค้นหา" + title, { exact: true }).fill(words);
   const first = list.getByRole("button").nth(1); // After the close button.
   assert.equal(await first.innerText(), expected);
   await first.tap();
@@ -214,6 +214,38 @@ async function order(app) {
   console.log("PASS leaving an unsaved form asks first");
 }
 
+async function sheet(app) {
+  const { page, frame, problems, close } = await app.phone("requester", MODULE);
+  const form = frame.getByRole("dialog", { name: "เพิ่มใบสั่งซื้อ" });
+  const link = frame.getByRole("dialog", { name: "ไม่พบบาร์โค้ดในทะเบียน" });
+  const review = page.getByRole("dialog");
+  await button(frame, "เพิ่มใบสั่งซื้อ").tap();
+  await form.getByLabel("ผู้จำหน่าย", { exact: true }).selectOption({ label: "V7 · ผู้ขายจำลอง 7" });
+  await form.getByLabel("คลัง", { exact: true }).selectOption({ label: "W0" });
+  await form.getByText("เริ่มจากใบส่งสินค้า / Excel").tap();
+  await form.locator("textarea").fill("BOX-7\t10\t120\nNEW-CARTON\t5\t33.5");
+  await button(form, "นำเข้ารายการ (แทนรายการร่าง)").tap();
+  await button(form, "เชื่อมหรือเพิ่มบาร์โค้ด").tap();
+  await button(link, "หน่วยบรรจุใหม่").tap();
+  await choose(page, link.getByLabel("สินค้า", { exact: true }), "SKU12", "สินค้าสมมติ 12 · SKU12", "สินค้า");
+  await link.getByLabel("ชื่อหน่วยบรรจุใหม่").fill("ลัง");
+  await link.getByLabel("จำนวนหน่วยฐานในหนึ่งหน่วยบรรจุใหม่").fill("48");
+  await link.getByRole("checkbox").check();
+  await button(link, "ยืนยันเชื่อมบาร์โค้ด").tap();
+  await link.waitFor({ state: "hidden" });
+  await form.getByLabel(/^ตรวจเอกสารต้นฉบับ/).check();
+  await button(form, "ยืนยัน").tap();
+  await button(review, "บันทึกใบสั่งซื้อ").waitFor();
+  // The pack was created a moment ago, in this very form.
+  includesAll(await review.innerText(), ["10 × box (10 หน่วยฐาน)", "5 × ลัง (48 หน่วยฐาน)", "฿167.50", "฿1,367.50"]);
+  await button(review, "บันทึกใบสั่งซื้อ").tap();
+  await form.waitFor({ state: "hidden" });
+  assert.deepEqual(await ordersOf(app, "V7"), [{ status: "draft", total: "1367.50", warehouse: "W0", items: 2 }]);
+  assert.deepEqual(problems, []);
+  await close();
+  console.log("PASS order from a pasted sheet with an unknown barcode linked as a new pack");
+}
+
 async function approve(app) {
   const { page, frame, problems, close } = await app.phone("approver", MODULE);
   const form = frame.getByRole("dialog"), review = page.getByRole("dialog");
@@ -279,6 +311,11 @@ async function approve(app) {
   await form.waitFor({ state: "hidden" });
   assert.equal((await ordersOf(app, "V3"))[0].status, "posted");
   await button(card("V3 · ผู้ขายจำลอง 3"), "อนุมัติ").waitFor({ state: "hidden" });
+  // The supplier's invoice has a number of its own. Ours must not be offered.
+  await button(card("V3 · ผู้ขายจำลอง 3"), "ตั้งเจ้าหนี้").tap();
+  await form.getByText("V3 · ผู้ขายจำลอง 3").waitFor();
+  assert.equal(await form.getByLabel("เลขที่").inputValue(), "");
+  assert.equal(await form.getByLabel("ยอดรวม").inputValue(), "1300.05");
   assert.deepEqual(problems, []);
   await close();
   console.log("PASS approval shows every line and its price, and waits for a clear yes");
@@ -340,6 +377,7 @@ async function main() {
     await prepare(app);
     await Promise.all([
       request(app).then(() => order(app)).then(() => approve(app)),
+      sheet(app),
       smallPhone(app),
       lateAnswer(app),
     ]);

@@ -107,14 +107,16 @@ export function createPurchasing({ get, can, employee, branches }: Access) {
   const lists: Record<string, { names: (rows: Row[]) => Promise<unknown>[]; show: (row: Row) => Row }> = {
     purchases: {
       names: (rows) => [need("suppliers", column(rows, "supplier_id")), need("warehouses", column(rows, "warehouse_id"))],
-      // Key order is reading order on the card.
-      show: ({ supplier_id, total, status, ...row }) => ({
-        supplier_id: name(supplier_id),
+      // Key order is reading order on the card. `name` is also the line that the
+      // page shows in its forms. The order number gets its own heading: under
+      // `number` the page would offer it as the number of the supplier's invoice.
+      show: ({ supplier_id, total, status, number, ...row }) => ({
+        name: name(supplier_id),
         total,
         status,
         ...row,
-        number: short(row.number),
         warehouse_id: name(row.warehouse_id),
+        "เลขที่ใบสั่งซื้อ": short(number),
       }),
     },
     "purchases/requests": {
@@ -258,7 +260,7 @@ export function createPurchasing({ get, can, employee, branches }: Access) {
         facts: [
           ["ผู้จำหน่าย", name(order.supplier_id)],
           ["เข้าคลัง", name(order.warehouse_id)],
-          ["เลขที่", short(order.number)],
+          ["เลขที่ใบสั่งซื้อ", short(order.number)],
         ],
         lines: lines.map(describe),
         total: baht(scaled(order.total, 2)),
