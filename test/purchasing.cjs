@@ -246,6 +246,30 @@ async function sheet(app) {
   console.log("PASS order from a pasted sheet with an unknown barcode linked as a new pack");
 }
 
+async function suppliers(app) {
+  const { page, frame, problems, close } = await app.phone("requester", MODULE);
+  const form = frame.getByRole("dialog");
+  const card = (text) => frame.locator(".scroll tbody tr").filter({ hasText: text });
+  await button(frame, "ผู้จำหน่าย").tap();
+  await button(card("ผู้ขายจำลอง 8"), "แก้ไข").tap();
+  await form.getByLabel("ชื่อ").fill("บริษัท เปลี่ยนชื่อ จำกัด");
+  await button(form, "ยืนยัน").tap();
+  await form.waitFor({ state: "hidden" });
+  await button(frame, "สินค้าผู้จำหน่าย").tap();
+  await button(frame, "เพิ่มสินค้าผู้จำหน่าย").tap();
+  await form.getByLabel("ผู้จำหน่าย", { exact: true }).selectOption({ label: "V8 · บริษัท เปลี่ยนชื่อ จำกัด" });
+  await choose(page, form.getByLabel("หน่วยสินค้า", { exact: true }), "500 กล่อง", DRUG + " · " + PACK);
+  await form.getByLabel("ต้นทุน").fill("38.25");
+  await button(form, "ยืนยัน").tap();
+  await form.waitFor({ state: "hidden" });
+  await card(DRUG).waitFor();
+  includesAll(await card(DRUG).innerText(), ["V8 · บริษัท เปลี่ยนชื่อ จำกัด", PACK, "฿38.25"]);
+  assert.deepEqual(await app.rows("select cost::numeric(18,2)::text from supplier_products"), [{ cost: "38.25" }]);
+  assert.deepEqual(problems, []);
+  await close();
+  console.log("PASS supplier edit and supplier price, listed under the new name");
+}
+
 async function approve(app) {
   const { page, frame, problems, close } = await app.phone("approver", MODULE);
   const form = frame.getByRole("dialog"), review = page.getByRole("dialog");
@@ -377,7 +401,7 @@ async function main() {
     await prepare(app);
     await Promise.all([
       request(app).then(() => order(app)).then(() => approve(app)),
-      sheet(app),
+      sheet(app).then(() => suppliers(app)),
       smallPhone(app),
       lateAnswer(app),
     ]);
