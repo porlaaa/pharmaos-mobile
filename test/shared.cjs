@@ -748,6 +748,7 @@ async function workflow(browser, owner) {
   // A reply that outlives the management screen cannot end the next session.
   let answer;
   const late = new Promise((resolve) => (answer = resolve));
+  await button(mobile, "บริหารกลุ่มกิจการ").click();
   await button(mobile, "เปิดโมดูล พนักงานและสิทธิ์").click();
   await button(frame, "ผู้ใช้").waitFor();
   await mobile.route(
