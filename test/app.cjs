@@ -1,5 +1,6 @@
 // Disposable database, API and exported app for tests that work the way a person
 // does on a phone. shared.cjs is older and starts its own copy of these.
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -13,7 +14,19 @@ const playwright = createRequire(
 
 const PORT = 35173; // Built into the exported app, see export.cjs.
 const DIST = path.resolve(__dirname, "../dist-test");
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-/;
 const button = (scope, name) => scope.getByRole("button", { name, exact: true });
+/** The text names everything in the list, and shows no ids. */
+function includesAll(text, parts) {
+  for (const part of parts) assert.ok(text.includes(part), part + " missing in: " + text);
+  assert.doesNotMatch(text, UUID);
+}
+/** Two taps on the same spot, as fast as a nervous thumb. */
+async function doubleTap(page, target) {
+  await target.tap({ trial: true }); // Waits until it has stopped moving.
+  const { x, y, width, height } = await target.boundingBox();
+  for (let taps = 0; taps < 2; taps++) await page.touchscreen.tap(x + width / 2, y + height / 2);
+}
 
 function serve(apiPort) {
   return http.createServer((req, res) => {
@@ -124,4 +137,4 @@ async function start() {
   }
   return { rows, api, signIn, phone, password, close };
 }
-module.exports = { start, button };
+module.exports = { start, button, doubleTap, includesAll, UUID };

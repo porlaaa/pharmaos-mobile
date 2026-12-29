@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
-  BackHandler,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -14,11 +13,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { ApiError, sessionEnded, type Branch, type Session } from "./api";
+import { useBack } from "./back";
 import Frame, { output } from "./Frame";
 import bundle from "./management.json";
 import Confirm, { type Asked, type Question } from "./Confirm";
 import Picker, { type Choice, type Picking } from "./Picker";
-import { createPurchasing, type Row } from "./purchasing";
+import type { Row } from "./names";
+import { createPurchasing } from "./purchasing";
 
 type Reply = (response: object) => void;
 export type FrameProps = {
@@ -87,12 +88,14 @@ export default function Management({
   const sending = useRef(0);
   const leaving = useRef(false);
   const closeDialog = useRef<(() => void) | undefined>(undefined);
+  const unanswered = useRef(new Set<string>());
   const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
   const [purchasing] = useState(() =>
     createPurchasing({
       get: (path, data) => session.management(branch.branch_id, path, "GET", data, ""),
       can: (scope) => session.permissions.some((p) => p === "*" || p === scope),
       employee: session.profile.employee,
+      user: session.profile.user,
       branches: session.branches,
     }),
   );
@@ -136,26 +139,20 @@ export default function Management({
     leaving.current = false;
     if (out) close();
   }
-  // Android's Back button would otherwise leave the whole app. It closes the top
-  // dialog of the page, or goes back to the menu, with the same questions as the
-  // bar at the top. No dependency list: leave() belongs to the current render.
-  useEffect(() => {
-    if (Platform.OS !== "android") return;
-    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (reviewing.current) return true; // The review is about to open.
-      if (closeDialog.current && !unsaved.current && !sending.current) closeDialog.current();
-      else void leave();
-      return true;
-    });
-    return () => listener.remove();
+  // Closes the top dialog of the page, or goes back to the menu. The page asks
+  // first when that dialog holds unsaved work, see `discard`.
+  useBack(() => {
+    if (reviewing.current) return; // The review is about to open.
+    if (closeDialog.current && !sending.current) closeDialog.current();
+    else void leave();
   });
   // Orders are shown in full before they are sent. Anything but a clear yes
   // leaves the form as it was, with the same idempotency key.
-  async function reviewed(path: string, data: Row) {
+  async function reviewed(path: string, data: Row, key: string) {
     const deadline = Date.now() + REVIEW_LIMIT_MS;
     reviewing.current = true;
     try {
-      const question = await purchasing.review(path, data);
+      const question = await purchasing.review(path, data, unanswered.current.has(key));
       const answer = question && (await ask(question, deadline));
       if (answer === "late") throw Error("หมดเวลาตรวจทาน ยังไม่ได้บันทึก กรุณากดยืนยันอีกครั้ง");
       if (answer === "no") throw Error("ยังไม่ได้บันทึก กดยืนยันอีกครั้งเมื่อพร้อม");
@@ -235,6 +232,16 @@ export default function Management({
         case "dialog":
           closeDialog.current = msg.open === true ? () => reply({ id: "back" }) : undefined;
           break;
+        case "discard":
+          requireIdle();
+          value =
+            (await ask({
+              title: "ข้อมูลที่กรอกยังไม่ได้บันทึก",
+              confirm: "ปิดโดยไม่บันทึก",
+              cancel: "กลับไปกรอกต่อ",
+              danger: true,
+            })) === "yes";
+          break;
         case "csv":
         case "print":
           await output(action, action === "csv" ? msg.text : msg.html);
@@ -258,12 +265,17 @@ export default function Management({
           )
             throw Error("ไม่รองรับรายการนี้บนมือถือ");
           const write = async () => {
-            if (method === "POST") await reviewed(path, data);
+            if (method === "POST") await reviewed(path, data, key);
             // A price check runs whenever a cart changes and stores nothing.
             const stores = path === "pos/validate" ? 0 : 1;
             sending.current += stores;
             return session
               .management(branch.branch_id, path, method, purchasing.tidy(path, data), key)
+              .catch((error) => {
+                // Without a clear refusal the server may still have stored it.
+                if (!(error instanceof ApiError) || error.status >= 500) unanswered.current.add(key);
+                throw error;
+              })
               .finally(() => (sending.current -= stores));
           };
           const result = (await (method === "GET" ? purchasing.read(path, data) : write())) as {

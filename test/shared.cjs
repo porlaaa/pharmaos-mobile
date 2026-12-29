@@ -452,6 +452,7 @@ async function workflow(browser, owner) {
       await po.getByLabel("หมดอายุ").fill("2080-01-01");
       await po.getByLabel("จำนวน").fill("2");
       await button(po, "ยืนยัน").click();
+      await button(mobile, "รับเข้าสต็อก").click();
       await po.waitFor({ state: "hidden" });
       assert.equal(
         (
@@ -471,6 +472,7 @@ async function workflow(browser, owner) {
       await po.getByLabel("วันหมดอายุ", { exact: true }).fill("2080-01-01");
       await po.getByLabel("ตรวจนับสินค้าและตรวจสอบใบส่งสินค้า LOT และวันหมดอายุแล้ว").check();
       await button(po, "ยืนยันรับสินค้าทั้งชุด").click();
+      await button(mobile, "รับเข้าสต็อก").click();
       await po.waitFor({ state: "hidden" });
       assert.equal((await owner.query("select id from inventory_batches where lot=$1", ["MOBILE-BATCH-LOT"])).rowCount,1);
       await button(frame, "เอกสารตรวจรับสินค้า").click();

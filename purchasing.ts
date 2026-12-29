@@ -1,110 +1,25 @@
 import type { Question } from "./Confirm";
+import {
+  baht, column, createNames, isQuantity, lineTotal, plain, scaled, short, trim,
+  type Access, type List, type Row,
+} from "./names";
+import { createReceiving } from "./receiving";
 
-// Purchasing lists and writes carry ids only. On a phone the shared table shows
-// them as two-line UUIDs, so an approver cannot tell what is being approved.
-// This layer sits between the shared pages and the API: it puts names in the
-// lists and describes each order for review before it is sent. Ids that later
-// requests need (row id, status, request bodies) are never changed.
-// The names part can go once the API returns names itself.
-
-export type Row = Record<string, any>;
-type Unit = { name: string; unit: string; factor: string };
-type Access = {
-  get: (path: string, data?: Row) => Promise<any>;
-  can: (scope: string) => boolean;
-  employee: string;
-  branches: { branch_id: string; name: string }[];
-};
+// Sits between the shared pages and the API: puts names in the purchasing lists
+// and describes each order for review before it is sent. Ids that later requests
+// need (row id, status, request bodies) are never changed.
 
 const NAME_WAIT_MS = 4000; // Names are a help. They must not hold up a list.
-const LARGEST_PAGE = 500;
 
-const isId = (value: unknown) =>
-  typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
-// The list search matches these first characters too.
-const short = (value: string) => (isId(value) ? value.slice(0, 8) : value);
-
-const group = (digits: string) => digits.replace(/\B(?=(\d{3})+$)/g, ",");
-/** 12.500000 → 12.5, 1000.000000 → 1,000 */
-export function plain(value: string) {
-  const [whole, part = ""] = String(value).split(".");
-  const kept = part.replace(/0+$/, "");
-  return group(whole) + (kept && "." + kept);
-}
-const scaled = (value: string, places: number) => {
-  const [whole, part = ""] = value.split(".");
-  return BigInt(whole + part.padEnd(places, "0"));
-};
-/** Satang for one line. The server rounds each line half up before adding. */
-export const lineTotal = (quantity: string, price: string) =>
-  (scaled(quantity, 6) * scaled(price, 2) + 500000n) / 1000000n;
-export function baht(satang: bigint) {
-  const digits = satang.toString().padStart(3, "0");
-  return "฿" + group(digits.slice(0, -2)) + "." + digits.slice(-2);
-}
-const isQuantity = (value: unknown) => /^\d{1,10}(\.\d{1,6})?$/.test(String(value));
 const isMoney = (value: unknown) => /^\d{1,12}(\.\d{1,2})?$/.test(String(value));
 
-export function createPurchasing({ get, can, employee, branches }: Access) {
-  const names = new Map<string, string>();
-  const units = new Map<string, Unit>();
-  const loads = new Map<string, Promise<unknown>>();
+export function createPurchasing(access: Access) {
+  const book = createNames(access), { need, one, name, person, pack, unitLabel, units } = book;
+  const { get, can } = access;
+  const receiving = createReceiving(book, access);
 
-  // Every answer that passes teaches names, so most lookups need no request.
-  const teach: Record<string, (row: Row) => unknown> = {
-    suppliers: (row) => names.set(row.id, row.code + " · " + row.name),
-    "admin/employees": (row) => names.set(row.id, row.name),
-    "workspace/units": ({ id, name, unit, factor }) => units.set(id, { name, unit, factor }),
-    warehouses: (row) => {
-      const place = row.central
-        ? "คลังกลาง"
-        : branches.find((b) => b.branch_id === row.branch_id)?.name;
-      names.set(row.id, row.code + (place ? " · " + place : ""));
-    },
-  };
-  async function load(path: string, data?: Row): Promise<any> {
-    // The list of warehouses needs the inventory scope. A buyer without it still
-    // reads the branch's own warehouses with the workspace, and may order for them.
-    if (path === "warehouses" && !can("inventory")) return (await load("workspace")).warehouses;
-    const answer = await get(path, data);
-    if (path === "workspace") {
-      if (answer.employee) names.set(employee, answer.employee.name);
-      answer.warehouses?.forEach(teach.warehouses);
-    } else if (teach[path] && Array.isArray(answer)) answer.forEach(teach[path]);
-    return answer;
-  }
-  // A failed load is forgotten, so that the next view tries again.
-  function once(key: string, task: () => Promise<unknown>) {
-    const running = loads.get(key) ?? task().catch((error) => {
-      loads.delete(key);
-      throw error;
-    });
-    loads.set(key, running);
-    return running;
-  }
-  /** Loads the names that are still unknown: the list, then what it left out. */
-  async function need(path: string, ids: (string | undefined)[]) {
-    const missing = () => ids.filter((id): id is string => !!id && !names.has(id) && !units.has(id));
-    const whole = path === "workspace/units"; // The only list without pages.
-    if (missing().length) await once(path, () => load(path, whole ? undefined : { limit: LARGEST_PAGE }));
-    const left = missing();
-    if (whole && left.length) await once(path + left, () => load(path));
-    else await Promise.all(left.map((id) => once(path + id, () => load(path, { q: id, limit: 1 }))));
-  }
-
-  const name = (id: string) => names.get(id) ?? short(id);
-  const person = (id: string | null) =>
-    id && (names.get(id) ?? "ดูชื่อไม่ได้ · " + short(id));
-  const pack = ({ unit, factor }: Unit) =>
-    unit + (Number(factor) === 1 ? "" : " (" + plain(factor) + " หน่วยฐาน)");
-  /** Full product and pack name for a unit, or undefined for any other id. */
-  const unitLabel = (id: string) => {
-    const unit = units.get(id);
-    return unit && unit.name + " · " + pack(unit);
-  };
-  const column = (rows: Row[], key: string): string[] => [...new Set(rows.map((row) => row[key]))];
-
-  const lists: Record<string, { names: (rows: Row[]) => Promise<unknown>[]; show: (row: Row) => Row }> = {
+  const lists: Record<string, List> = {
+    ...receiving.lists,
     purchases: {
       names: (rows) => [need("suppliers", column(rows, "supplier_id")), need("warehouses", column(rows, "warehouse_id"))],
       // Key order is reading order on the card. `name` is also the line that the
@@ -156,13 +71,17 @@ export function createPurchasing({ get, can, employee, branches }: Access) {
   };
 
   async function read(path: string, data?: Row) {
-    const rows = await load(path, data);
+    const rows = await book.load(path, data);
+    // The page offers the size of a scanned pack as the quantity to receive.
+    if (path === "products/scan" && rows.product)
+      return { ...rows, product: { ...rows.product, factor: trim(rows.product.factor) } };
     const list = lists[path];
     if (!list || !Array.isArray(rows) || !rows.length) return rows;
-    await Promise.race([
-      Promise.allSettled(list.names(rows)),
-      new Promise((resolve) => setTimeout(resolve, NAME_WAIT_MS)),
-    ]);
+    if (list.names)
+      await Promise.race([
+        Promise.allSettled(list.names(rows)),
+        new Promise((resolve) => setTimeout(resolve, NAME_WAIT_MS)),
+      ]);
     return rows.map(list.show);
   }
 
@@ -188,14 +107,9 @@ export function createPurchasing({ get, can, employee, branches }: Access) {
   /** Drops order lines that were added but never filled in. */
   const tidy = (path: string, data: Row): Row =>
     path === "purchases" && Array.isArray(data?.items) ? { ...data, items: data.items.filter(filled) } : data;
-  async function one(path: string, id: string) {
-    const [row] = await get(path, { q: id, limit: 1 });
-    if (row?.id !== id) throw Error("ไม่พบเอกสารนี้แล้ว กรุณาเปิดรายการใหม่");
-    return row as Row;
-  }
-
   // What the user is about to commit to. Undefined means nothing to review.
-  async function review(path: string, data: Row): Promise<Question | undefined> {
+  // `again` is true when this very request was sent before and got no answer.
+  async function review(path: string, data: Row, again = false): Promise<Question | undefined> {
     if (path === "purchases") {
       // The server checks this again. It does not say which line is wrong, and
       // on a phone the lines are spread over several screens.
@@ -268,6 +182,7 @@ export function createPurchasing({ get, can, employee, branches }: Access) {
         cancel: "ยังไม่อนุมัติ",
       };
     }
+    return receiving.review(path, data, again);
   }
 
   return { read, review, tidy, unitLabel };

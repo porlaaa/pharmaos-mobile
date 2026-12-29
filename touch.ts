@@ -4,7 +4,9 @@
 {
   const LONG_LIST = 12; // Shorter lists are quicker in the system menu.
   const TAP_SLOP = 10;
-  const FORM = '[role="dialog"] form';
+  const DIALOG = '[role="dialog"]';
+  const FORM = DIALOG + " form";
+  const CLOSE = ".icon[aria-label='ปิด']";
 
   const waiting = new Map<string, (value: unknown) => void>();
   let sent = 0;
@@ -20,9 +22,10 @@
     if (window.parent !== window && event.source !== window.parent) return;
     waiting.get(event.data?.id)?.(event.data.value);
     waiting.delete(event.data?.id);
-    // Android's Back button. Escape closes the top dialog, as it does on the web.
+    // Android's Back button is the ✕ of the top dialog. Escape would reach the
+    // dialog below while the top one is still opening.
     if (event.data?.id === "back")
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      Array.from(document.querySelectorAll(DIALOG)).pop()?.querySelector<HTMLElement>(CLOSE)?.click();
   });
 
   // Long selects open as a searchable native list.
@@ -68,20 +71,42 @@
   }, true);
 
   // Tell the app while a form holds work, so that leaving can be confirmed.
+  const drafts = new Set<Element>();
   let unsaved = false;
-  function report(open: boolean) {
-    if (open !== unsaved) void send("unsaved", { open: (unsaved = open) });
+  function report() {
+    if (!!drafts.size !== unsaved) void send("unsaved", { open: (unsaved = !!drafts.size) });
   }
   const edited = (event: Event) => {
-    if ((event.target as Element).closest?.(FORM)) report(true);
+    const form = (event.target as Element).closest?.(FORM);
+    if (form) drafts.add(form);
+    report();
   };
+  // One dialog can lie on top of another. Only its own work is lost with it.
+  let asking = false, agreed = false;
+  const holdsDraft = (dialog: Element) => Array.from(drafts).some((form) => dialog.contains(form));
+  async function askToClose(cross: HTMLElement) {
+    if (asking) return;
+    asking = true;
+    agreed = (await send("discard", {})) === true;
+    asking = false;
+    if (agreed) cross.click();
+    agreed = false;
+  }
   window.addEventListener("input", edited, true);
   window.addEventListener("change", edited, true);
   window.addEventListener("click", (event) => {
     const button = (event.target as Element).closest?.("button");
+    if (button?.matches(CLOSE) && !agreed && holdsDraft(button.closest(DIALOG)!)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return void askToClose(button);
+    }
     if (!button?.form?.matches(FORM)) return;
     // Scans and added lines fill a form without an input event.
-    if (button.type === "button") report(true);
+    if (button.type === "button") {
+      drafts.add(button.form);
+      report();
+    }
     // A line added by mistake cannot be removed, and its required fields would
     // block the form. The app leaves blank lines out of the order.
     else
@@ -93,15 +118,24 @@
   }, true);
   let dialog = false;
   new MutationObserver(() => {
-    const open = !!document.querySelector('[role="dialog"]');
+    const open = !!document.querySelector(DIALOG);
     if (open !== dialog) void send("dialog", { open: (dialog = open) });
-    if (unsaved && !document.querySelector(FORM)) report(false);
+    drafts.forEach((form) => form.isConnected || drafts.delete(form));
+    report();
   }).observe(document.body, { childList: true, subtree: true });
 
   window.addEventListener("pointerdown", (event) => {
     // A thumb easily lands beside a form. Then only its own buttons close it.
     if (unsaved && (event.target as Element).closest?.(".overlay")) event.stopImmediatePropagation();
-    for (const input of document.querySelectorAll<HTMLInputElement>('input[type="number"]'))
-      input.inputMode = "decimal";
+    for (const input of document.querySelectorAll<HTMLInputElement>("input")) {
+      if (input.type === "number") input.inputMode = "decimal";
+      if (input.type !== "text" || !input.form) continue;
+      // LOT and document numbers have to stay as printed on the box. A phone
+      // would correct them and start them with one capital.
+      input.setAttribute("autocorrect", "off");
+      input.setAttribute("spellcheck", "false");
+      const lot = /LOT|ล็อต/.test(input.labels?.[0]?.textContent ?? "");
+      input.setAttribute("autocapitalize", lot ? "characters" : "off");
+    }
   }, true);
 }

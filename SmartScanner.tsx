@@ -17,6 +17,7 @@ import {
   Vibration,
   View,
 } from "react-native";
+import { useBack } from "./back";
 import {
   ApiError,
   sessionEnded,
@@ -186,6 +187,17 @@ export default function SmartScanner({
         [name, unit, ...Object.values(meta)].some((v) => v.trim()) ||
         Object.values(photos).some(Boolean))) ||
     (link && (!!linkProduct || !!linkSearch.trim()));
+  const leave = () => (unsaved ? setLeaving(true) : close());
+  useBack(() => {
+    if (camera) {
+      setCamera(false);
+      setSide(undefined);
+    } else if (leaving && unsaved) setLeaving(false);
+    else if (!saving) {
+      leave();
+      top(); // The question is at the top of the form.
+    }
+  });
   const canCreate = session.permissions.some(
     (p) => p === "*" || p === "catalog",
   );
@@ -403,7 +415,7 @@ export default function SmartScanner({
     >
       <Btn
         label="‹ กลับเมนู"
-        action={() => (unsaved ? setLeaving(true) : close())}
+        action={leave}
         disabled={saving}
       />
       {leaving && unsaved && (

@@ -47,6 +47,16 @@
     top: 72px !important;
     bottom: auto !important;
   }
+  /* While a delivery is being typed in, the other ways to receive would replace
+     it and lose every line. They lie right below its confirm button. */
+  .modal > form.linebox ~ .btn,
+  .modal > form.linebox ~ .row {
+    display: none;
+  }
+  /* On its own, because an older phone skips a whole rule that it cannot read. */
+  .modal > .btn:has(+ form.linebox) {
+    display: none;
+  }
   /* Several messages stack up over the menu button. Let taps reach it. */
   [data-sonner-toast] {
     pointer-events: none !important;

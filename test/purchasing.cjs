@@ -2,10 +2,9 @@
 // it is. Nobody here is an administrator, because that hides missing permissions.
 const assert = require("node:assert/strict");
 const Decimal = require("../../backend/node_modules/decimal.js");
-const { baht, lineTotal, plain } = require("../purchasing.ts");
-const { start, button } = require("./app.cjs");
+const { baht, lineTotal, plain } = require("../names.ts");
+const { start, button, doubleTap, includesAll, UUID } = require("./app.cjs");
 
-const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-/;
 // Long enough to push the pack out of a closed select on a phone.
 const DRUG = "พาราเซตามอล 500 มิลลิกรัม ชนิดเม็ดเคลือบฟิล์ม (ยาสามัญประจำบ้าน)";
 const PACK = "กล่อง 10 แผง (100 หน่วยฐาน)";
@@ -70,10 +69,6 @@ const ordersOf = (app, supplier) =>
       where s.code=$1 and o.number<>'PO1' order by o.created_at`,
     supplier,
   );
-function includesAll(text, parts) {
-  for (const part of parts) assert.ok(text.includes(part), part + " missing in: " + text);
-  assert.doesNotMatch(text, UUID);
-}
 /** Holds back one request until the returned function is called. */
 async function hold(page, url) {
   let release;
@@ -83,12 +78,6 @@ async function hold(page, url) {
     await route.continue();
   });
   return release;
-}
-/** Two taps on the same spot, as fast as a nervous thumb. */
-async function doubleTap(page, target) {
-  await target.tap({ trial: true }); // Waits until it has stopped moving.
-  const { x, y, width, height } = await target.boundingBox();
-  for (let taps = 0; taps < 2; taps++) await page.touchscreen.tap(x + width / 2, y + height / 2);
 }
 /** Searches the native list and takes the first result. */
 async function choose(page, select, words, expected, title = "หน่วยสินค้า") {

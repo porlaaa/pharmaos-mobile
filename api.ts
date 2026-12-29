@@ -6,7 +6,7 @@ export const organization = process.env.EXPO_PUBLIC_ORG_ID ?? "";
 
 type Tokens = { access_token: string; refresh_token: string };
 export type Branch = { branch_id: string; name: string; code: string };
-type Profile = { employee: string; permissions: string[]; branches: Branch[] };
+type Profile = { user: string; employee: string; permissions: string[]; branches: Branch[] };
 export type Category = { id: string; name: string };
 export type Draft = {
   name: string;
