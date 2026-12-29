@@ -3,6 +3,7 @@
 // are added later. Without it the pages still work the way they do on the web.
 {
   const LONG_LIST = 12; // Shorter lists are quicker in the system menu.
+  const CUT_LIST = 100; // The pages load no more products than this.
   const TAP_SLOP = 10;
   const DIALOG = '[role="dialog"]';
   const FORM = DIALOG + " form";
@@ -28,36 +29,47 @@
       Array.from(document.querySelectorAll(DIALOG)).pop()?.querySelector<HTMLElement>(CLOSE)?.click();
   });
 
-  // Long selects open as a searchable native list.
+  // Long selects open as a searchable native list. The page loads the start of a
+  // long list, and a field above the select finds the rest.
+  const finderOf = (select: HTMLSelectElement) =>
+    [select.previousElementSibling, select.closest("label")?.previousElementSibling?.querySelector("input")]
+      .find((field): field is HTMLInputElement => field instanceof HTMLInputElement && /ค้นหา|SKU/.test(field.placeholder));
+  // What `load` typed into such a field. It hides all other entries, which must
+  // not keep anybody from choosing again.
+  const typed = new WeakMap<HTMLInputElement, string>();
+  const narrowed = (finder?: HTMLInputElement) => !!finder?.value && finder.value === typed.get(finder);
+  const holds = (select: HTMLSelectElement, value: string) =>
+    Array.from(select.options).some((option) => option.value === value);
   let picking = false;
   async function pick(select: HTMLSelectElement) {
     if (picking) return;
     picking = true;
     (document.activeElement as HTMLElement | null)?.blur(); // Put the keyboard away.
-    // The page loads the start of a long list, and this field above it finds the rest.
-    const finder = [select.previousElementSibling, select.closest("label")?.previousElementSibling?.querySelector("input")]
-      .find((field): field is HTMLInputElement => field instanceof HTMLInputElement && /ค้นหา|SKU/.test(field.placeholder));
+    const finder = finderOf(select);
     const picked = (await send("pick", {
       title: select.getAttribute("aria-label") ?? "เลือกรายการ",
       selected: select.value,
-      findable: !!finder,
+      partly: !!finder && (select.options.length > CUT_LIST || narrowed(finder)),
       choices: Array.from(select.options)
         .filter((option) => !option.disabled && (option.value || select.value))
         .map((option) => [option.value, option.value ? option.text : "ไม่เลือก"]),
     })) as { value: string; text: string } | undefined;
-    picking = false;
     // Like the system menu: choosing the same entry is not a change.
-    if (!picked || picked.value === select.value || !select.isConnected) return;
-    if (finder) await load(select, finder, picked);
-    select.value = picked.value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    if (picked && picked.value !== select.value) {
+      if (finder) await load(select, finder, picked);
+      if (select.isConnected && holds(select, picked.value)) {
+        select.value = picked.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    picking = false;
   }
   /** Lets the page search for an entry that it has not loaded yet. */
   function load(select: HTMLSelectElement, finder: HTMLInputElement, { value, text }: { value: string; text: string }) {
-    const here = () => Array.from(select.options).some((option) => option.value === value);
-    if (here()) return;
+    if (holds(select, value)) return;
+    typed.set(finder, text);
     return new Promise<void>((resolve) => {
-      const observer = new MutationObserver(() => here() && done());
+      const observer = new MutationObserver(() => holds(select, value) && done());
       const timer = setTimeout(done, 8000);
       function done() {
         observer.disconnect();
@@ -72,7 +84,9 @@
   }
   const longSelect = (event: Event) => {
     const select = (event.target as Element).closest?.("select");
-    return select && !select.matches(":disabled") && select.options.length > LONG_LIST ? select : null;
+    return select && !select.matches(":disabled") && (select.options.length > LONG_LIST || narrowed(finderOf(select)))
+      ? select
+      : null;
   };
   // Cancelling the end of a tap keeps the system menu closed: the browser then
   // sends no mouse events and no focus. A scroll that starts on a select passes.
@@ -106,6 +120,9 @@
   };
   // One dialog can lie on top of another. Only its own work is lost with it.
   let asking = false, agreed = false;
+  // The ✕, and "ยกเลิก" right beside the button that saves.
+  const closes = (button: HTMLButtonElement) =>
+    button.matches(CLOSE) || (button.form?.matches(FORM) && button.textContent === "ยกเลิก");
   const holdsDraft = (dialog: Element) => Array.from(drafts).some((form) => dialog.contains(form));
   async function askToClose(cross: HTMLElement) {
     if (asking) return;
@@ -119,7 +136,7 @@
   window.addEventListener("change", edited, true);
   window.addEventListener("click", (event) => {
     const button = (event.target as Element).closest?.("button");
-    if (button?.matches(CLOSE) && !agreed && holdsDraft(button.closest(DIALOG)!)) {
+    if (button && closes(button) && !agreed && holdsDraft(button.closest(DIALOG)!)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return void askToClose(button);
@@ -136,7 +153,8 @@
     else
       for (const [name, least] of [["items", 1], ["additional", 0]] as const)
         button.form.querySelectorAll(`.linebox:has([name^="${name}."])`).forEach((line, index) => {
-          const fields = Array.from(line.querySelectorAll<HTMLInputElement | HTMLSelectElement>("select, input"));
+          // Words left in a search field, which has no name, are not part of the line.
+          const fields = Array.from(line.querySelectorAll<HTMLInputElement | HTMLSelectElement>("select, input[name]"));
           const blank = index >= least && fields.every((field) => !field.value);
           for (const field of fields) {
             if (field.required) field.dataset.needed = ""; // Not every field is.

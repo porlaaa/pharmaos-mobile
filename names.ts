@@ -21,6 +21,7 @@ export type List = {
 
 export const LARGEST_PAGE = 500;
 const FEW = 20; // More missing names than this are read in pages, not one by one.
+const FRESH_MS = 60000; // Other people add products too.
 // These lists grow without end, and the newest rows are the ones asked about.
 const RECENT: Record<string, number> = { batches: 100, purchases: 100 };
 
@@ -80,7 +81,7 @@ export const SENT_BEFORE: Fact = [
   "รอบก่อนอาจบันทึกไปแล้ว ถ้าข้อมูลเหมือนเดิม ระบบจะไม่บันทึกซ้ำ",
 ];
 
-export type Lot = { id: string; product_id: string; lot: string; expires_on: string };
+export type Lot = { id: string; product_id: string; lot: string; expires_on: string | null };
 type Product = { name: string; base?: string; largest: Unit };
 export type Names = ReturnType<typeof createNames>;
 export function createNames({ get, can, employee, user, branches }: Access) {
@@ -91,7 +92,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   const lots = new Map<string, Lot>();
   const lines = new Map<string, Row>();
   const books = [names, units, products, orders, lots];
-  const loads = new Map<string, Promise<unknown>>();
+  const loads = new Map<string, { at: number; answer: Promise<unknown> }>();
 
   // Every answer that passes teaches names, so most lookups need no request.
   const teach: Record<string, (row: Row) => unknown> = {
@@ -124,6 +125,8 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     // reads the branch's own warehouses with the workspace, and may order for them.
     if (path === "warehouses" && !can("inventory")) return (await load("workspace")).warehouses;
     const answer = await get(path, data);
+    // This list is always whole. What it leaves out was archived.
+    if (path === "workspace/units") [units, products].forEach((book) => book.clear());
     if (path === "workspace") {
       if (answer.employee) names.set(employee, answer.employee.name).set(user, answer.employee.name);
       answer.warehouses?.forEach(teach.warehouses);
@@ -132,12 +135,21 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   }
   // A failed load is forgotten, so that the next view tries again.
   function once(key: string, task: () => Promise<unknown>) {
-    const running = loads.get(key) ?? task().catch((error) => {
+    const known = loads.get(key);
+    if (known && Date.now() - known.at < FRESH_MS) return known.answer;
+    const answer = task().catch((error) => {
       loads.delete(key);
       throw error;
     });
-    loads.set(key, running);
-    return running;
+    loads.set(key, { at: Date.now(), answer });
+    return answer;
+  }
+  /** Something got another name. The next view asks for all of them again. */
+  function forget() {
+    const own = names.get(user);
+    for (const book of books) book.clear();
+    loads.clear();
+    if (own) names.set(employee, own).set(user, own);
   }
   /** Loads the names that are still unknown: the list, then what it left out. */
   async function need(path: string, ids: (string | undefined)[]) {
@@ -184,7 +196,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   };
 
   return {
-    load, once, need, one, name, person, pack, unitLabel, inBase, inPacks,
+    load, once, need, one, forget, name, person, pack, unitLabel, inBase, inPacks,
     units, products, orders, lots, lines, depot,
   };
 }

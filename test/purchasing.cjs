@@ -177,6 +177,7 @@ async function order(app) {
   await save.tap();
   await frame.getByText(/ยังยืนยันผลไม่ได้/).waitFor();
   await button(form, "ยืนยัน").tap();
+  await review.getByText("ส่งซ้ำ").waitFor();
   await doubleTap(page, save);
   await form.waitFor({ state: "hidden" });
   // Messages stack up over the header, and a tap on one would hold it there.

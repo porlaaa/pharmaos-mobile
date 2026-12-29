@@ -51,7 +51,7 @@ export function createReceiving(book: Names, { can }: Access) {
     return {
       product: products.get(product_id)?.name ?? lines.get(line_id)?.name ?? short(product_id),
       lot: lot ? "LOT " + lot.lot : "ไม่มีสิทธิ์ดู LOT",
-      expiry: lot ? thaiDate(lot.expires_on) : "—",
+      expiry: lot?.expires_on ? thaiDate(lot.expires_on) : "—",
       supplier: order ? name(order.supplier_id) : "—",
       order: order ? short(order.number) : "—",
     };
@@ -218,6 +218,7 @@ export function createReceiving(book: Names, { can }: Access) {
           ["ออกจากคลัง", name(row.warehouse_id)],
           ["รับเข้าไว้", inBase(row.quantity, row.product_id)],
           ...(data.invoice_number ? [["ใบแจ้งหนี้", data.invoice_number] as [string, string]] : []),
+          ...(again ? [SENT_BEFORE] : []),
         ],
         lines: [{ name: product, detail: lot + "\nหมดอายุ " + expiry, amount: inBase(data.quantity, row.product_id) }],
         confirm: "คืนผู้จำหน่าย",

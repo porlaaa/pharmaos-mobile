@@ -19,7 +19,7 @@ import bundle from "./management.json";
 import Confirm, { type Asked, type Question } from "./Confirm";
 import Picker, { type Choice, type Picking } from "./Picker";
 import { LARGEST_PAGE, type Row } from "./names";
-import { createPurchasing } from "./purchasing";
+import { createPages } from "./pages";
 
 type Reply = (response: object) => void;
 export type FrameProps = {
@@ -90,8 +90,8 @@ export default function Management({
   const closeDialog = useRef<(() => void) | undefined>(undefined);
   const unanswered = useRef(new Set<string>());
   const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
-  const [purchasing] = useState(() =>
-    createPurchasing({
+  const [pages] = useState(() =>
+    createPages({
       get: (path, data) => session.management(branch.branch_id, path, "GET", data, ""),
       can: (scope) => session.permissions.some((p) => p === "*" || p === scope),
       employee: session.profile.employee,
@@ -152,7 +152,7 @@ export default function Management({
     const deadline = Date.now() + REVIEW_LIMIT_MS;
     reviewing.current = true;
     try {
-      const question = await purchasing.review(path, data, unanswered.current.has(key));
+      const question = await pages.review(path, data, unanswered.current.has(key));
       const answer = question && (await ask(question, deadline));
       if (answer === "late") throw Error("หมดเวลาตรวจทาน ยังไม่ได้บันทึก กรุณากดยืนยันอีกครั้ง");
       if (answer === "no") throw Error("ยังไม่ได้บันทึก กดยืนยันอีกครั้งเมื่อพร้อม");
@@ -211,14 +211,15 @@ export default function Management({
         case "pick": {
           if (picking) throw Error("กำลังเลือกรายการ");
           requireIdle();
-          const offered = msg.choices as Choice[], findable = msg.findable === true;
-          const choices = await purchasing.choices(offered, findable);
+          const offered = msg.choices as Choice[], partly = msg.partly === true;
+          const choices = await pages.choices(offered, partly);
+          requireIdle(); // The form may have been sent while the names were loading.
           value = await new Promise((resolve) => {
             setPicking({
               title: String(msg.title),
               selected: String(msg.selected),
               choices,
-              partial: findable && offered.length >= LARGEST_PAGE,
+              partial: partly && offered.length >= LARGEST_PAGE,
               done: (value) => {
                 setPicking(undefined);
                 resolve(value === undefined ? value : { value, text: choices.find(([id]) => id === value)?.[1] });
@@ -271,7 +272,11 @@ export default function Management({
             const stores = path === "pos/validate" ? 0 : 1;
             sending.current += stores;
             return session
-              .management(branch.branch_id, path, method, purchasing.tidy(path, data), key)
+              .management(branch.branch_id, path, method, pages.tidy(path, data), key)
+              .then((result) => {
+                pages.stored(path);
+                return result;
+              })
               .catch((error) => {
                 // Without a clear refusal the server may still have stored it.
                 if (!(error instanceof ApiError) || error.status >= 500) unanswered.current.add(key);
@@ -279,7 +284,7 @@ export default function Management({
               })
               .finally(() => (sending.current -= stores));
           };
-          const result = (await (method === "GET" ? purchasing.read(path, data) : write())) as {
+          const result = (await (method === "GET" ? pages.read(path, data) : write())) as {
             id?: string;
             sale?: { id: string; wholesale_id?: string };
           };

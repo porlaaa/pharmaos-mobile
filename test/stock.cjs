@@ -38,6 +38,7 @@ async function prepare(app) {
     const [{ id: line_id }] = await app.rows("select id from purchase_order_items where purchase_id=$1", order.id);
     for (const [lot, expires_on, quantity] of lots)
       await app.api("purchases/receive", { line_id, lot, expires_on, quantity }, admin);
+    await app.api("reorder", { warehouse_id, product_id, minimum: "5000", target: "10000" }, admin);
   }
   // Lots of the past, so that there are more than a form loads.
   await app.rows(
@@ -88,13 +89,20 @@ async function open(app, subject) {
     await review.waitFor({ state: "hidden" });
   };
   const done = () => form.waitFor({ state: "hidden" });
+  /** Leaves a form that holds work. Its button is next to the one that saves. */
+  const discard = async () => {
+    await button(form, "ยกเลิก").tap();
+    await button(review, "ปิดโดยไม่บันทึก").tap();
+    await done();
+  };
   const warehouse = (label) => frame.getByLabel("คลัง", { exact: true }).selectOption({ label });
-  return { ...phone, cards, card, form, review, tab, field, act, submit, refused, answer, done, warehouse };
+  return { ...phone, cards, card, form, review, tab, field, act, submit, refused, answer, done, discard, warehouse };
 }
 
 async function central(app, admin) {
-  const { page, frame, problems, cards, card, form, review, tab, field, act, submit, refused, answer, done, warehouse, close } =
-    await open(app, "head");
+  const {
+    page, frame, problems, cards, card, form, tab, field, act, submit, refused, answer, done, discard, warehouse, close,
+  } = await open(app, "head");
   await warehouse(CENTRAL);
   await card("LOT PA-1").waitFor();
   const [{ stocked }] = await app.rows(
@@ -132,7 +140,7 @@ async function central(app, admin) {
   await act("LOT TW-1", "นับ", { counted: "250" });
   await submit();
   await answer(EDIT, ["⚠ LOT นี้รับเข้า 2 รอบ", "ในคลังมีรวม 250 เม็ด"]);
-  await button(form, "ยกเลิก").tap();
+  await discard();
   await act("LOT PA-1", "นับ", { counted: "265" });
   await submit();
   await answer("บันทึกผลนับ", ["270 เม็ด", "−5 เม็ด", "265 เม็ด", "ยังไม่เปลี่ยนจนกว่าจะอนุมัติส่วนต่าง"]);
@@ -156,7 +164,7 @@ async function central(app, admin) {
   );
   await act("สินค้าสมมติ 4 · LOT L1", "จอง", { quantity: "1", expires_at: "2027-01-15T18:30" });
   await refused("จองได้ไม่เกิน 0 each");
-  await button(form, "ยกเลิก").tap();
+  await discard();
   await act("สินค้าสมมติ 4 · LOT L1", "ปรับ", { direction: "ลด", quantity: expired, reason: "หมดอายุ" });
   await submit();
   await answer("ลดยอด", [expired + " each → 0 each"]);
@@ -220,10 +228,16 @@ async function transfers(app) {
   await clerk.tab("ใบขอเบิก");
   await button(clerk.frame, "เพิ่มใบขอเบิก").tap();
   await clerk.form.getByLabel("คลัง", { exact: true }).selectOption({ label: "W1" });
-  await clerk.form.getByLabel("สินค้า", { exact: true }).tap();
-  await clerk.review.getByRole("textbox").fill("อะม็อก");
-  await clerk.review.getByRole("button").nth(1).tap();
-  await clerk.review.waitFor({ state: "hidden" });
+  // The page has loaded neither of them. The first choice must not stand in the
+  // way of the second.
+  for (const [words, name] of [["พารา", PARA], ["อะม็อก", AMOX]]) {
+    const product = clerk.form.getByLabel("สินค้า", { exact: true });
+    await product.tap();
+    await clerk.review.getByRole("textbox").fill(words);
+    await clerk.review.getByRole("button").nth(1).tap();
+    await clerk.review.waitFor({ state: "hidden" });
+    await product.locator("option:checked", { hasText: name }).waitFor({ state: "attached" });
+  }
   await clerk.field("quantity").fill("1200");
   await clerk.field("reason").fill("ชั้นวางใกล้หมด");
   await clerk.submit();
@@ -232,9 +246,16 @@ async function transfers(app) {
   assert.deepEqual(clerk.problems, []);
   await clerk.close();
 
-  const { page, frame, problems, card, form, review, tab, field, act, submit, refused, answer, done, close } = await open(app, "head");
+  const { page, frame, problems, card, form, review, tab, field, act, submit, refused, answer, done, discard, close } = await open(app, "head");
   await tab("ใบขอเบิก");
   await card(AMOX).waitFor();
+  await button(frame, "เพิ่มใบขอเบิก").tap();
+  await form.getByLabel("คลัง", { exact: true }).selectOption({ label: "W0" });
+  await form.getByLabel("สินค้า", { exact: true }).selectOption({ index: 1 });
+  await field("quantity").fill("1");
+  await field("reason").fill("เติมคลัง");
+  await refused("ขอเบิกได้เฉพาะเข้าคลังของสาขาที่เลือกอยู่");
+  await discard();
   await act(AMOX, "ปฏิเสธ");
   assert.equal(await field("reason").inputValue(), "", "the request's own reason is not offered");
   await button(form, "ยกเลิก").tap();
@@ -271,9 +292,16 @@ async function transfers(app) {
   await submit();
   await answer("บันทึกสูญหาย", [AMOX, "LOT AM-2", "−5 แคปซูล", "กล่องแตก"]);
   await done();
+  await frame.getByText(LOST).waitFor({ state: "hidden" });
+  await loseFirstAnswer(page, "transfers/receive");
   await act(route, "รับโอน");
   await submit();
   await answer("รับเข้าคลัง", ["LOT AM-2", "195 แคปซูล"]);
+  await frame.getByText(LOST).waitFor();
+  await submit();
+  await button(review, "รับเข้าคลัง").waitFor();
+  assert.doesNotMatch(await review.innerText(), /LOT/, "nothing is left, so no amount can be named");
+  await answer("รับเข้าคลัง", ["ส่งซ้ำ", "ไม่เหลือแล้ว รอบก่อนน่าจะบันทึกสำเร็จ"]);
   await done();
   assert.deepEqual(await onHand(app, "W1", "AM-"), { "AM-1": "1000", "AM-2": "195" });
   console.log("PASS a request becomes a transfer, received in parts, with a loss, and every step names the goods");
@@ -300,7 +328,8 @@ async function transfers(app) {
   await pick(0, "อะม็อก AM-2");
   assert.equal(await place("ล็อต").first().evaluate((select) => select.selectedOptions[0].text), AMOX + " · AM-2 · 2028-05-31");
   await field("quantity").fill("100");
-  await button(form, "+ เพิ่มล็อตเพิ่มเติม").tap(); // Stays empty.
+  await button(form, "+ เพิ่มล็อตเพิ่มเติม").tap(); // Stays empty but for a search.
+  await form.getByPlaceholder("ค้นหาล็อต").nth(1).fill("AM");
   await button(form, "+ เพิ่มล็อตเพิ่มเติม").tap();
   await pick(2, "อะม็อก AM-1");
   await field("additional.1.quantity").fill("10");
@@ -338,12 +367,70 @@ async function manyNames() {
   await need(1100, 1105);
   assert.deepEqual(asked.slice(3), Array(5).fill("one"), "a few are asked for one by one");
   assert.equal(book.lots.get(lots[1104].id).lot, "L1104");
-  console.log("PASS names of many lots take a few pages");
+  const { now } = Date, before = asked.length;
+  Date.now = () => now() + 61000;
+  await need(1000, 1060); // The pages of a minute ago may be out of date.
+  Date.now = now;
+  assert.deepEqual(asked.slice(before), [0, 0, 500, 1000]);
+  book.forget();
+  assert.equal(book.lots.size, 0);
+  console.log("PASS names of many lots take a few pages and do not get old");
+}
+
+/** Renamed goods, a table for tablets, and the reports that spreadsheets read. */
+async function office(app) {
+  const { page, frame, close } = await app.phone("demo-1", MODULE, { width: 820, height: 1180 });
+  const row = (text) => frame.locator(".scroll tbody tr").filter({ hasText: text }).first();
+  const cell = (text, label) => row(text).locator(`td[data-label="${label}"]`).innerText();
+  const go = async (module) => {
+    await button(frame, "เมนู").tap();
+    await frame.getByRole("link", { name: module, exact: true }).tap();
+    await frame.getByRole("heading", { name: module, exact: true }).waitFor();
+  };
+  await frame.getByLabel("คลัง", { exact: true }).selectOption({ label: CENTRAL });
+  await row("LOT PA-1").waitFor();
+  assert.equal(await cell("LOT PA-1", "ล็อต"), "PA-1");
+  await button(frame, "ล็อตสินค้า").first().tap();
+  await row(AMOX + " · LOT AM-1").waitFor();
+
+  await go("สินค้าและยา");
+  await frame.getByLabel("ค้นหารายการ").fill("TH-2");
+  await row(AMOX).getByRole("button", { name: "แก้ไข" }).tap();
+  const form = frame.getByRole("dialog"), RENAMED = "อะม็อกซี 500 (ชื่อใหม่)";
+  await form.locator('[name="name"]').fill(RENAMED);
+  await button(form, "ยืนยัน").tap();
+  await form.waitFor({ state: "hidden" });
+  await go("คลังสินค้า");
+  await button(frame, "ล็อตสินค้า").first().tap();
+  await row(RENAMED + " · LOT AM-1").waitFor();
+
+  await go("รายงาน");
+  const exported = async (tab, name, labels) => {
+    await button(frame, tab).first().tap();
+    await row(name).waitFor();
+    const saved = page.waitForEvent("download");
+    await button(frame, "CSV").tap();
+    let csv = "";
+    for await (const part of await (await saved).createReadStream()) csv += part;
+    const [head, ...lines] = csv.split("\r\n").map((line) => line.slice(line.indexOf('"') + 1, -1).split('","'));
+    const values = lines.find((line) => line[head.indexOf("ชื่อ")] === name);
+    return labels.map((label) => values[head.indexOf(label)]);
+  };
+  assert.deepEqual(
+    await exported("หมดอายุ", RENAMED + " · LOT AM-1", ["คงคลัง", "หน่วยฐาน", "หมดอายุ", "คลัง"]),
+    ["1000.000000", "แคปซูล", "2027-01-31", BRANCH],
+  );
+  assert.deepEqual(
+    await exported("สต็อกต่ำ", RENAMED, ["ควรสั่ง", "หน่วยฐาน", "คลัง"]),
+    ["9700.000000", "แคปซูล", CENTRAL],
+  );
+  await close();
+  console.log("PASS a new name is shown at once, and exported reports keep their numbers");
 }
 
 async function branchClerk(app) {
   assert.equal(thaiTime("2026-12-29T11:30:00.000Z"), "29 ธ.ค. 2569 18:30");
-  const { frame, problems, cards, card, tab, act, submit, refused, answer, done, close } = await open(app, "clerk");
+  const { frame, problems, cards, card, tab, act, submit, refused, answer, done, discard, close } = await open(app, "clerk");
   await card("LOT L1").waitFor();
   assert.deepEqual(await frame.getByLabel("คลัง", { exact: true }).locator("option").allInnerTexts(), [BRANCH]);
   assert.equal(await button(frame, "โอนสินค้า").count(), 0);
@@ -355,7 +442,7 @@ async function branchClerk(app) {
   await done();
   await act("LOT L1", "ปรับ", { direction: "ลด", quantity: "6", reason: "แตก" });
   await refused("ลดได้ไม่เกิน 5 each เพราะจองไว้ 4 each");
-  await button(frame.getByRole("dialog"), "ยกเลิก").tap();
+  await discard();
   await tab("การจอง");
   await card("LOT L1").waitFor();
   includesAll(await card("LOT L1").innerText(), ["4 each", "15 ม.ค. 2570 18:30", BRANCH]);
@@ -375,7 +462,7 @@ async function main() {
   try {
     const admin = await prepare(app);
     // One after the other, and never more than the API takes in a minute.
-    for (const task of [branchClerk, transfers, central]) {
+    for (const task of [branchClerk, transfers, central, office]) {
       await quota(140);
       await task(app, admin);
     }

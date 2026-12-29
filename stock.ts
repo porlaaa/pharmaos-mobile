@@ -20,7 +20,7 @@ export function createStock(book: Names, { can }: Access) {
   const { load, need, one, name, person, inBase, inPacks, products, lots, depot } = book;
 
   const product = (id: string) => products.get(id)?.name ?? short(id);
-  const expiry = (date?: string) => (date ? thaiDate(date) : "—");
+  const expiry = (date?: string | null) => (date ? thaiDate(date) : "—");
   /** The names of lots and of the products in them. */
   async function lotNames(ids: string[]) {
     await need("batches", ids);
@@ -70,7 +70,7 @@ export function createStock(book: Names, { can }: Access) {
   const people = (rows: Row[], ...keys: string[]) =>
     can("admin") ? [need("admin/employees", keys.flatMap((key) => column(rows, key)))] : [];
 
-  // A tab asks for one page of `batches` and `warehouses`, see `read`. Forms and the
+  // A tab asks for one page of `batches` and `warehouses`, see pages.ts. Forms and the
   // page itself ask for all of them, and look up ids in the answer.
   const lists: Record<string, List> = {
     // The actions on a balance send its warehouse and lot, so these ids stay.
@@ -124,13 +124,15 @@ export function createStock(book: Names, { can }: Access) {
     },
     // A form puts the start of `product_id` before the lot when it does not know
     // the product, and it knows a hundred. After a scan it filters by that id.
+    // Forms print `subject` too. A `name` would take the place of the lot number
+    // in the table that a tablet shows.
     batches: {
       names: (rows) => [need("workspace/units", column(rows, "product_id"))],
-      show: ({ product_id, ...row }) => ({ ...row, name: product(product_id) }),
+      show: ({ product_id, ...row }) => ({ ...row, subject: product(product_id) }),
     },
     "batches#scan": {
       names: (rows) => [need("workspace/units", column(rows, "product_id"))],
-      show: (row) => ({ ...row, name: product(row.product_id) }),
+      show: (row) => ({ ...row, subject: product(row.product_id) }),
     },
     "batches#tab": {
       names: (rows) => [need("workspace/units", column(rows, "product_id"))],
@@ -189,13 +191,15 @@ export function createStock(book: Names, { can }: Access) {
         ...row,
       }),
     },
+    // The report module exports these two for spreadsheets. Numbers and dates stay
+    // what they are, and the unit gets a column of its own.
     "reports/low-stock": {
       names: byProduct,
-      show: ({ product_id, warehouse_id, suggested, ...row }) => ({
+      show: ({ product_id, warehouse_id, ...row }) => ({
         name: product(product_id),
         warehouse_id: name(warehouse_id),
-        suggested: inBase(suggested, product_id),
         ...row,
+        base_unit: products.get(product_id)?.base,
       }),
     },
     "reports/slow": {
@@ -204,13 +208,13 @@ export function createStock(book: Names, { can }: Access) {
     },
     "reports/expiry": {
       names: byLot,
-      show: ({ batch_id, warehouse_id, expires_on, on_hand, reserved, recalled, book_value }) => ({
+      show: ({ batch_id, product_id, warehouse_id, expires_on, on_hand, book_value, ...row }) => ({
         name: goods(batch_id),
-        "หมดอายุ": expiry(expires_on),
+        expires_on,
         warehouse_id: name(warehouse_id),
-        on_hand: inLot(on_hand, batch_id),
-        reserved: inLot(reserved, batch_id),
-        recalled,
+        on_hand,
+        base_unit: products.get(product_id)?.base,
+        ...row,
         // Balances show the value to the report scope only.
         ...(can("report") && { book_value }),
       }),
@@ -269,9 +273,12 @@ export function createStock(book: Names, { can }: Access) {
   async function arriving({ id, allocation_id, quantity }: Row, again: boolean) {
     const { facts, parcels } = await transfer(id);
     const items = parcels
-      .filter((parcel) => (allocation_id ? parcel.id === allocation_id : again || Number(parcel.remaining) > 0))
-      .map((parcel) => ({ ...parcel, taken: quantity ?? (Number(parcel.remaining) ? parcel.remaining : parcel.quantity) }) as Row);
-    if (!items.length) throw Error("ใบโอนนี้ไม่มีของค้างรับแล้ว");
+      .filter((parcel) => (allocation_id ? parcel.id === allocation_id : Number(parcel.remaining) > 0))
+      .map((parcel) => ({ ...parcel, taken: quantity ?? parcel.remaining }) as Row);
+    if (!items.length) {
+      if (!again) throw Error("ใบโอนนี้ไม่มีของค้างรับแล้ว");
+      facts.push(["ของค้างรับ", "ไม่เหลือแล้ว รอบก่อนน่าจะบันทึกสำเร็จ"]);
+    }
     for (const { taken, remaining, batch_id } of items)
       if (amount(trim(taken)) > scaled(remaining, PLACES) && !again)
         throw Error("ค้างรับอยู่ " + inLot(remaining, batch_id));
@@ -367,7 +374,10 @@ export function createStock(book: Names, { can }: Access) {
     },
     async "inventory/requests"({ warehouse_id, product_id, quantity, reason }, again) {
       amount(quantity);
-      await Promise.all(byProduct([{ warehouse_id, product_id }]));
+      const [{ warehouses }] = await Promise.all([load("workspace"), ...byProduct([{ warehouse_id, product_id }])]);
+      // The API answers "not found" to this, as if the product did not exist.
+      if (!warehouses.some((own: Row) => own.id === warehouse_id))
+        throw Error("ขอเบิกได้เฉพาะเข้าคลังของสาขาที่เลือกอยู่");
       return {
         title: "ตรวจใบขอเบิกก่อนส่ง",
         facts: [["ขอเข้าคลัง", name(warehouse_id)], ["เหตุผล", reason], ...(again ? [SENT_BEFORE] : [])],
