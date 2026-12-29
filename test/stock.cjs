@@ -39,6 +39,13 @@ async function prepare(app) {
     for (const [lot, expires_on, quantity] of lots)
       await app.api("purchases/receive", { line_id, lot, expires_on, quantity }, admin);
   }
+  // Lots of the past, so that there are more than a form loads.
+  await app.rows(
+    `insert into inventory_batches(org_id,product_id,lot,expires_on,cost,created_at)
+      select org_id, id, case n when 0 then 'OLDEST' else 'OLD-' || n end, '2029-12-31', 1,
+        now() - case n when 0 then interval '2 years' else interval '1 year' end
+      from products, generate_series(0,500) n where sku='TH-1'`,
+  );
   return admin;
 }
 
@@ -174,6 +181,13 @@ async function central(app, admin) {
   assert.equal(await button(card("เผาทำลาย"), "บันทึกการกำจัด").count(), 0);
   console.log("PASS quarantined goods are named before they are destroyed");
 
+  // Stock cards hide the id of the lot. This list has nothing else to tell it.
+  const products = await app.phone("head", "สินค้าและยา");
+  await button(products.frame, "บันทึกการจ่ายยา").first().tap();
+  await products.frame.locator('td[data-label="ล็อต"]').first().waitFor();
+  await products.close();
+  console.log("PASS the lot of dispensed medicine stays visible");
+
   for (const name of await frame.locator(".tabs button").allInnerTexts()) {
     await tab(name);
     await frame.getByText("กำลังโหลด…", { exact: true }).first().waitFor({ state: "hidden" });
@@ -274,6 +288,15 @@ async function transfers(app) {
     await review.getByRole("button").nth(1).tap();
     await review.waitFor({ state: "hidden" });
   };
+  await place("ล็อต").first().tap();
+  await review.getByRole("textbox").fill("OLDEST");
+  await review.getByText(/^ไม่พบใน 500 รายการล่าสุด/).waitFor();
+  await button(review, "ปิด").tap();
+  await review.waitFor({ state: "hidden" });
+  const finder = form.getByPlaceholder("ค้นหาล็อต").first();
+  await finder.fill("OLDEST");
+  await place("ล็อต").first().locator("option", { hasText: "OLDEST" }).waitFor({ state: "attached" });
+  await finder.fill("");
   await pick(0, "อะม็อก AM-2");
   assert.equal(await place("ล็อต").first().evaluate((select) => select.selectedOptions[0].text), AMOX + " · AM-2 · 2028-05-31");
   await field("quantity").fill("100");
@@ -353,7 +376,7 @@ async function main() {
     const admin = await prepare(app);
     // One after the other, and never more than the API takes in a minute.
     for (const task of [branchClerk, transfers, central]) {
-      await quota(120);
+      await quota(140);
       await task(app, admin);
     }
   } catch (error) {

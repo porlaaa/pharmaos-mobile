@@ -106,8 +106,8 @@
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     gap: 8px;
   }
-  /* The id of a lot. Its name and number are on the card already. */
-  .scroll td[data-label="ล็อต"] {
+  /* A stock card keeps the id of its lot for the buttons. The name tells the lot. */
+  .scroll tr:has(td[data-label="พร้อมขาย"]) td[data-label="ล็อต"] {
     display: none;
   }
   .scroll td[data-label]::before {

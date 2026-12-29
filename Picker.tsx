@@ -7,6 +7,7 @@ export type Choice = [value: string, label: string];
 export type Picking = {
   title: string;
   choices: Choice[];
+  partial: boolean; // There are more than the page has loaded.
   selected: string;
   done: (value?: string) => void;
 };
@@ -43,7 +44,7 @@ export default function Picker({ picking }: { picking?: Picking }) {
   );
 }
 
-function List({ title, choices, selected, done }: Picking) {
+function List({ title, choices, partial, selected, done }: Picking) {
   const [query, setQuery] = useState("");
   const settled = useSettled(choices);
   return (
@@ -71,7 +72,13 @@ function List({ title, choices, selected, done }: Picking) {
         keyExtractor={([value]) => value}
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
-        ListEmptyComponent={<Text style={s.empty}>ไม่พบรายการที่ตรงกับคำค้น</Text>}
+        ListEmptyComponent={
+          <Text style={s.empty}>
+            {partial
+              ? `ไม่พบใน ${choices.length} รายการล่าสุด ถ้าเก่ากว่านั้น ให้ปิดหน้านี้แล้วใช้ช่องค้นหาที่อยู่เหนือรายการ`
+              : "ไม่พบรายการที่ตรงกับคำค้น"}
+          </Text>
+        }
         renderItem={({ item: [value, label] }) => (
           <Pressable
             accessibilityRole="button"

@@ -18,7 +18,7 @@ import Frame, { output } from "./Frame";
 import bundle from "./management.json";
 import Confirm, { type Asked, type Question } from "./Confirm";
 import Picker, { type Choice, type Picking } from "./Picker";
-import type { Row } from "./names";
+import { LARGEST_PAGE, type Row } from "./names";
 import { createPurchasing } from "./purchasing";
 
 type Reply = (response: object) => void;
@@ -211,12 +211,14 @@ export default function Management({
         case "pick": {
           if (picking) throw Error("กำลังเลือกรายการ");
           requireIdle();
-          const choices = await purchasing.choices(msg.choices as Choice[], msg.findable === true);
+          const offered = msg.choices as Choice[], findable = msg.findable === true;
+          const choices = await purchasing.choices(offered, findable);
           value = await new Promise((resolve) => {
             setPicking({
               title: String(msg.title),
               selected: String(msg.selected),
               choices,
+              partial: findable && offered.length >= LARGEST_PAGE,
               done: (value) => {
                 setPicking(undefined);
                 resolve(value === undefined ? value : { value, text: choices.find(([id]) => id === value)?.[1] });

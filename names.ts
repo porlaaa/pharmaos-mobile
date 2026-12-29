@@ -19,7 +19,7 @@ export type List = {
   show: (row: Row) => Row;
 };
 
-const LARGEST_PAGE = 500;
+export const LARGEST_PAGE = 500;
 const FEW = 20; // More missing names than this are read in pages, not one by one.
 // These lists grow without end, and the newest rows are the ones asked about.
 const RECENT: Record<string, number> = { batches: 100, purchases: 100 };
