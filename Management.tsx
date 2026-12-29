@@ -18,12 +18,14 @@ import Frame, { output } from "./Frame";
 import bundle from "./management.json";
 import Confirm, { type Asked, type Question } from "./Confirm";
 import Picker, { type Choice, type Picking } from "./Picker";
-import { LARGEST_PAGE, type Row } from "./names";
+import type { Row } from "./names";
 import { createPages } from "./pages";
 
 type Reply = (response: object) => void;
 export type FrameProps = {
   receive: (raw: string, reply: Reply) => Promise<void>;
+  /** The system ended the process of the page. */
+  lost: () => void;
 };
 type Props = {
   session: Session;
@@ -31,13 +33,36 @@ type Props = {
   initialModule: string;
   initialWorkspace: string;
   switchTo: (b: Branch) => void;
-  close: () => void;
+  close: (reason?: string) => void;
   exit: (reason?: string) => void;
 };
 const routes = new Set(bundle.routes);
 // The page stops waiting for an answer after 120 seconds. Give up earlier, so
 // that an order is never sent after its form has reported a failure.
 const REVIEW_LIMIT_MS = 90000;
+// The API looks the key up before it works on an order, so a refusal of the order
+// itself proves that no earlier try was stored. Waiting for a lock proves nothing:
+// the earlier try may still be running.
+const LOCK_CODES = ["40001", "40P01", "55P03"];
+function neverStored({ status, details }: ApiError) {
+  const { error, code = "" } = details as { error?: string; code?: string };
+  return [404, 409].includes(status) && !!error && error !== "idempotency_conflict" && !LOCK_CODES.includes(code);
+}
+// These only read or check something, so nothing is stored whatever happens to them. A
+// price check runs whenever a cart changes, and reading a photo takes long.
+const STORES_NOTHING = ["pos/validate", "products/validate-import", "products/recognize", "purchases/recognize-document"];
+const MAYBE_STORED = "รายการอาจถูกบันทึกไปแล้ว ให้ตรวจในรายการก่อนทำซ้ำ";
+/** For work that was sent and got no answer. It keeps its key, so sending it again is safe. */
+const doubt = (moment: string, confirm: string): Question => ({
+  title: "ยังไม่รู้ว่าบันทึกแล้วหรือไม่",
+  facts: [
+    ["ถ้าส่งอีกครั้งด้วยข้อมูลเดิม", "ระบบจะไม่บันทึกซ้ำ"],
+    [moment, MAYBE_STORED],
+  ],
+  confirm,
+  cancel: "กลับไปส่งอีกครั้ง",
+  danger: true,
+});
 export default function Management({
   session,
   branch,
@@ -83,7 +108,7 @@ export default function Management({
   }
   const [asked, setAsked] = useState<Asked>();
   const [picking, setPicking] = useState<Picking>();
-  const unsaved = useRef(false);
+  const unsaved = useRef({ form: false, cart: false, doubt: false });
   const reviewing = useRef(false);
   const sending = useRef(0);
   const leaving = useRef(false);
@@ -120,22 +145,38 @@ export default function Management({
     lastQuestion.current = answer;
     return answer;
   }
+  /** What the user would lose by leaving now. */
+  function atStake(): Question | undefined {
+    if (sending.current)
+      return {
+        title: "กำลังส่งรายการ",
+        facts: [["ถ้าออกตอนนี้", MAYBE_STORED]],
+        confirm: "ออกเลย",
+        cancel: "รอผลก่อน",
+        danger: true,
+      };
+    if (unsaved.current.doubt) return doubt("ถ้าออกตอนนี้", "ออกเลย");
+    if (unsaved.current.form)
+      return {
+        title: "ข้อมูลที่กรอกยังไม่ได้บันทึก",
+        confirm: "ออกโดยไม่บันทึก",
+        cancel: "กลับไปกรอกต่อ",
+        danger: true,
+      };
+    if (unsaved.current.cart)
+      return {
+        title: "สินค้าในตะกร้ายังไม่ได้ขาย",
+        facts: [["ถ้าออกตอนนี้", "ตะกร้าจะหาย ถ้าต้องการเก็บไว้ ให้กดพักบิลก่อน"]],
+        confirm: "ทิ้งตะกร้า",
+        cancel: "กลับไปที่ตะกร้า",
+        danger: true,
+      };
+  }
   async function leave() {
     if (leaving.current) return;
     leaving.current = true;
-    const question = sending.current
-      ? {
-          title: "กำลังส่งรายการ",
-          facts: [["ถ้าออกตอนนี้", "รายการอาจถูกบันทึกไปแล้ว ให้ตรวจในรายการก่อนทำซ้ำ"]] as [string, string][],
-          confirm: "ออกเลย",
-          cancel: "รอผลก่อน",
-        }
-      : unsaved.current && {
-          title: "ข้อมูลที่กรอกยังไม่ได้บันทึก",
-          confirm: "ออกโดยไม่บันทึก",
-          cancel: "กลับไปกรอกต่อ",
-        };
-    const out = !question || (await ask({ ...question, danger: true })) === "yes";
+    const question = atStake();
+    const out = !question || (await ask(question)) === "yes";
     leaving.current = false;
     if (out) close();
   }
@@ -146,23 +187,34 @@ export default function Management({
     if (closeDialog.current && !sending.current) closeDialog.current();
     else void leave();
   });
+  // Happens when memory runs low, mostly behind another app. The screen keeps a picture
+  // of the page that answers nothing, not even Back, and what was typed is gone. The
+  // menu gives the reason. On Android, an `Alert` opened in the background never shows.
+  function lost() {
+    close(
+      "หน้าบริหารหยุดทำงาน มักเกิดเมื่อหน่วยความจำของเครื่องไม่พอ ข้อมูลที่ยังไม่ได้บันทึกต้องกรอกใหม่ ถ้าเพิ่งกดยืนยันไป ให้ตรวจในรายการก่อนทำซ้ำ",
+    );
+  }
   // Orders are shown in full before they are sent. Anything but a clear yes
   // leaves the form as it was, with the same idempotency key.
   async function reviewed(path: string, data: Row, key: string) {
     const deadline = Date.now() + REVIEW_LIMIT_MS;
+    const again = unanswered.current.has(key);
+    const unsent = again ? "รอบนี้ยังไม่ได้ส่ง แต่รอบก่อนอาจบันทึกไปแล้ว" : "ยังไม่ได้บันทึก";
     reviewing.current = true;
     try {
-      const question = await pages.review(path, data, unanswered.current.has(key));
+      const question = await pages.review(path, data, again);
       const answer = question && (await ask(question, deadline));
-      if (answer === "late") throw Error("หมดเวลาตรวจทาน ยังไม่ได้บันทึก กรุณากดยืนยันอีกครั้ง");
-      if (answer === "no") throw Error("ยังไม่ได้บันทึก กดยืนยันอีกครั้งเมื่อพร้อม");
+      if (answer === "late") throw Error("หมดเวลาตรวจทาน " + unsent + " กรุณากดยืนยันอีกครั้ง");
+      if (answer === "no") throw Error(unsent + " กดยืนยันอีกครั้งเมื่อพร้อม");
     } finally {
       reviewing.current = false;
     }
   }
   // Another sheet must not open over a review, or change the form behind it.
   function requireIdle() {
-    if (reviewing.current || sending.current) throw Error("กำลังส่งรายการ กรุณารอสักครู่");
+    if (reviewing.current) throw Error("กำลังเตรียมหน้าตรวจทาน กรุณารอสักครู่");
+    if (sending.current) throw Error("กำลังส่งรายการ กรุณารอสักครู่");
   }
   async function receive(raw: string, reply: Reply) {
     let id;
@@ -212,24 +264,29 @@ export default function Management({
           if (picking) throw Error("กำลังเลือกรายการ");
           requireIdle();
           const offered = msg.choices as Choice[], partly = msg.partly === true;
-          const choices = await pages.choices(offered, partly);
-          requireIdle(); // The form may have been sent while the names were loading.
           value = await new Promise((resolve) => {
+            const done = (choice?: Choice) => {
+              setPicking(undefined);
+              resolve(choice && { value: choice[0], text: choice[1] });
+            };
+            // Opens at once with what the page has. On a slow line, a list that opens
+            // later would cover whatever the user has turned to meanwhile.
             setPicking({
               title: String(msg.title),
               selected: String(msg.selected),
-              choices,
-              partial: partly && offered.length >= LARGEST_PAGE,
-              done: (value) => {
-                setPicking(undefined);
-                resolve(value === undefined ? value : { value, text: choices.find(([id]) => id === value)?.[1] });
-              },
+              choices: pages.choices(offered),
+              rest: partly ? "loading" : undefined,
+              done,
             });
+            if (partly)
+              void pages.allChoices(offered).then((found) =>
+                setPicking((open) => (open?.done === done ? { ...open, ...found } : open)),
+              );
           });
           break;
         }
         case "unsaved":
-          unsaved.current = msg.open === true;
+          unsaved.current = { form: msg.form === true, cart: msg.cart === true, doubt: msg.doubt === true };
           break;
         case "dialog":
           closeDialog.current = msg.open === true ? () => reply({ id: "back" }) : undefined;
@@ -237,12 +294,16 @@ export default function Management({
         case "discard":
           requireIdle();
           value =
-            (await ask({
-              title: "ข้อมูลที่กรอกยังไม่ได้บันทึก",
-              confirm: "ปิดโดยไม่บันทึก",
-              cancel: "กลับไปกรอกต่อ",
-              danger: true,
-            })) === "yes";
+            (await ask(
+              msg.doubt === true
+                ? doubt("ถ้าปิดตอนนี้", "ปิดเลย")
+                : {
+                    title: "ข้อมูลที่กรอกยังไม่ได้บันทึก",
+                    confirm: "ปิดโดยไม่บันทึก",
+                    cancel: "กลับไปกรอกต่อ",
+                    danger: true,
+                  },
+            )) === "yes";
           break;
         case "csv":
         case "print":
@@ -268,21 +329,24 @@ export default function Management({
             throw Error("ไม่รองรับรายการนี้บนมือถือ");
           const write = async () => {
             if (method === "POST") await reviewed(path, data, key);
-            // A price check runs whenever a cart changes and stores nothing.
-            const stores = path === "pos/validate" ? 0 : 1;
-            sending.current += stores;
-            return session
-              .management(branch.branch_id, path, method, pages.tidy(path, data), key)
-              .then((result) => {
-                pages.stored(path);
-                return result;
-              })
-              .catch((error) => {
-                // Without a clear refusal the server may still have stored it.
-                if (!(error instanceof ApiError) || error.status >= 500) unanswered.current.add(key);
-                throw error;
-              })
-              .finally(() => (sending.current -= stores));
+            const send = () => session.management(branch.branch_id, path, method, pages.tidy(path, data), key);
+            if (STORES_NOTHING.includes(path)) return send();
+            sending.current++;
+            try {
+              const result = await send();
+              unanswered.current.delete(key);
+              pages.stored(path);
+              reply({ id: "sent", value: "stored" });
+              return result;
+            } catch (error) {
+              // Without a clear refusal the server may still have stored it.
+              if (!(error instanceof ApiError) || error.status >= 500) unanswered.current.add(key);
+              else if (neverStored(error)) unanswered.current.delete(key);
+              reply({ id: "sent", value: unanswered.current.has(key) ? "unknown" : "refused" });
+              throw error;
+            } finally {
+              sending.current--;
+            }
           };
           const result = (await (method === "GET" ? pages.read(path, data) : write())) as {
             id?: string;
@@ -328,7 +392,7 @@ export default function Management({
           ‹ กลับเมนูบริหารร้าน · {branch.code}
         </Text>
       </Pressable>
-      <Frame receive={receive} />
+      <Frame receive={receive} lost={lost} />
       <Confirm asked={asked} />
       <Picker picking={picking} />
       <Modal visible={camera} onRequestClose={() => finish()}>

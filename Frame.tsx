@@ -22,7 +22,7 @@ export async function output(action: string, text: string) {
   }
 }
 const source = { html: bundle.html, baseUrl: "https://mobile.invalid/" };
-export default function Frame({ receive }: FrameProps) {
+export default function Frame({ receive, lost }: FrameProps) {
   const ref = useRef<WebView<unknown>>(null);
   return (
     <WebView<unknown>
@@ -38,6 +38,8 @@ export default function Frame({ receive }: FrameProps) {
       incognito
       startInLoadingState
       renderLoading={() => <ActivityIndicator />}
+      onRenderProcessGone={lost}
+      onContentProcessDidTerminate={lost}
       renderError={() => <Text>เปิดหน้าบริหารไม่ได้ กรุณากลับแล้วลองใหม่</Text>}
       onMessage={(event) =>
         void receive(event.nativeEvent.data, (reply) => {

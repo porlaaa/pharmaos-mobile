@@ -2,13 +2,19 @@
 // the central warehouse. No built-in role may do the work of the second one.
 const assert = require("node:assert/strict");
 const { createNames, thaiTime } = require("../names.ts");
-const { start, button, doubleTap, enterBarcode, includesAll, loseFirstAnswer, quota, UUID } = require("./app.cjs");
+const { start, button, doubleTap, enterBarcode, hold, includesAll, loseFirstAnswer, quota, UUID } = require("./app.cjs");
 
 const MODULE = "คลังสินค้า";
 const PARA = "พาราเซตามอล 500 มิลลิกรัม ชนิดเม็ดเคลือบฟิล์ม (ยาสามัญประจำบ้าน)";
 const AMOX = "อะม็อกซีซิลลิน 500 มิลลิกรัม แคปซูล";
 const CENTRAL = "W0 · คลังกลาง", BRANCH = "W1 · สาขาจำลอง 1";
 const EDIT = "กลับไปแก้ไข", LOST = /ยังยืนยันผลไม่ได้/;
+const DAY_MS = 86400000;
+/** A moment the way a date and time field holds it, on this computer. */
+const localTime = (ms) => new Date(ms - new Date(ms).getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+// The API refuses lots and reservations that are over, so these move with today.
+const SOON = new Date(Date.now() + 30 * DAY_MS).toISOString().slice(0, 10); // The expiry report looks 90 days ahead.
+const UNTIL = localTime(Date.now() + 17 * DAY_MS), UNTIL_SHOWN = thaiTime(new Date(UNTIL).toISOString());
 
 async function prepare(app) {
   const id = async (table, code) => (await app.rows(`select id from ${table} where code=$1`, code))[0].id;
@@ -26,8 +32,8 @@ async function prepare(app) {
   const supplier_id = await id("suppliers", "V3");
   for (const [name, sku, base_unit, unit, factor, barcode, lots] of [
     // The same lot delivered twice stays apart in the system, not on the shelf.
-    [PARA, "TH-1", "เม็ด", "กล่อง 10 แผง", "100", "8850001", [["PA-1", "2027-03-31", "300"], ["TW-1", "2028-11-30", "100"], ["TW-1", "2028-11-30", "150"]]],
-    [AMOX, "TH-2", "แคปซูล", "กล่อง 50 แผง", "500", "8850002", [["AM-1", "2027-01-31", "1000"], ["AM-2", "2028-05-31", "500"]]],
+    [PARA, "TH-1", "เม็ด", "กล่อง 10 แผง", "100", "8850001", [["PA-1", "2028-03-31", "300"], ["TW-1", "2028-11-30", "100"], ["TW-1", "2028-11-30", "150"]]],
+    [AMOX, "TH-2", "แคปซูล", "กล่อง 50 แผง", "500", "8850002", [["AM-1", SOON, "1000"], ["AM-2", "2028-05-31", "500"]]],
   ]) {
     const { id: product_id } = await app.api("products", { sku, name, base_unit, category_id }, admin);
     const { id: unit_id } = await app.api("units", { product_id, unit, factor }, admin);
@@ -64,8 +70,8 @@ const onHand = async (app, warehouse, lots) =>
   );
 
 /** The stock module on one phone, with the steps that every task repeats. */
-async function open(app, subject) {
-  const phone = await app.phone(subject, MODULE), { page, frame } = phone;
+async function open(app, subject, options) {
+  const phone = await app.phone(subject, MODULE, options), { page, frame } = phone;
   const cards = frame.locator(".scroll tbody tr"), card = (text) => cards.filter({ hasText: text }).first();
   const form = frame.getByRole("dialog"), review = page.getByRole("dialog");
   const tab = (name) => button(frame, name).first().tap();
@@ -109,7 +115,7 @@ async function central(app, admin) {
     "select count(*)::int stocked from inventory_balances i join warehouses w on w.id=i.warehouse_id where w.code='W0' and i.on_hand>0",
   );
   assert.equal(await cards.count(), stocked, "every lot in the central warehouse is listed");
-  includesAll(await card("LOT PA-1").innerText(), [PARA + " · LOT PA-1", "300 เม็ด", "31 มี.ค. 2570 (ค.ศ. 2027)"]);
+  includesAll(await card("LOT PA-1").innerText(), [PARA + " · LOT PA-1", "300 เม็ด", "31 มี.ค. 2571 (ค.ศ. 2028)"]);
   assert.doesNotMatch(await frame.locator(".scroll").innerText(), UUID);
   await button(frame, "สแกนตรวจสต็อก").tap();
   await enterBarcode(page, "8850001");
@@ -162,7 +168,7 @@ async function central(app, admin) {
   const [{ expired }] = await app.rows(
     "select trim_scale(i.on_hand)::text expired from inventory_balances i join inventory_batches b on b.id=i.batch_id join products p on p.id=b.product_id join warehouses w on w.id=i.warehouse_id where w.code='W0' and p.sku='SKU4' and b.lot='L1' and b.expires_on<now()",
   );
-  await act("สินค้าสมมติ 4 · LOT L1", "จอง", { quantity: "1", expires_at: "2027-01-15T18:30" });
+  await act("สินค้าสมมติ 4 · LOT L1", "จอง", { quantity: "1", expires_at: UNTIL });
   await refused("จองได้ไม่เกิน 0 each");
   await discard();
   await act("สินค้าสมมติ 4 · LOT L1", "ปรับ", { direction: "ลด", quantity: expired, reason: "หมดอายุ" });
@@ -318,7 +324,8 @@ async function transfers(app) {
   };
   await place("ล็อต").first().tap();
   await review.getByRole("textbox").fill("OLDEST");
-  await review.getByText(/^ไม่พบใน 500 รายการล่าสุด/).waitFor();
+  await review.getByText("ไม่พบรายการที่ตรงกับคำค้น").waitFor();
+  await review.getByText(/^โหลดมาได้ 500 รายการ ยังมีมากกว่านี้/).waitFor();
   await button(review, "ปิด").tap();
   await review.waitFor({ state: "hidden" });
   const finder = form.getByPlaceholder("ค้นหาล็อต").first();
@@ -346,6 +353,51 @@ async function transfers(app) {
   assert.deepEqual(problems, []);
   await close();
   console.log("PASS a new transfer leaves out empty lines and warns about lots that are not there");
+}
+
+/** The page holds a hundred products. The app adds the others, on a line that is slow or gone. */
+async function longList(app) {
+  const { page, frame, form, review, tab, close } = await open(app, "clerk", { clock: true });
+  const units = "**/api/v1/workspace/units", product = form.getByLabel("สินค้า", { exact: true });
+  const chosen = (name) => product.locator("option:checked", { hasText: name }).waitFor({ state: "attached" });
+  const choose = async (words, name) => {
+    await review.getByRole("textbox").fill(words);
+    await button(review, name).tap();
+    await review.waitFor({ state: "hidden" });
+  };
+  const forgetNames = () => page.clock.fastForward(61000); // Older ones are asked for again.
+  await tab("ใบขอเบิก");
+  await button(frame, "เพิ่มใบขอเบิก").tap();
+  await product.locator("option").nth(100).waitFor({ state: "attached" });
+
+  await forgetNames();
+  const loaded = await hold(page, units);
+  await product.tap();
+  await review.getByText("กำลังโหลดรายการที่เหลือ…").waitFor();
+  loaded();
+  await choose("พารา", PARA);
+  await chosen(PARA);
+  await page.unroute(units);
+
+  // The page cannot find the product now. That must not leave an empty list behind.
+  const search = "**/api/v1/products?*q=*";
+  await page.route(search, (route) => route.abort("failed"));
+  await product.tap();
+  await choose("อะม็อก", AMOX);
+  await frame.getByText("โหลดตัวเลือกไม่ได้ ตรวจสอบสิทธิ์").waitFor();
+  await page.clock.fastForward(8000);
+  await frame.getByText("โหลดรายการที่เลือกไม่สำเร็จ กรุณาเลือกอีกครั้ง").waitFor();
+  await page.unroute(search);
+  await product.tap();
+  await choose("อะม็อก", AMOX);
+  await chosen(AMOX);
+
+  await forgetNames();
+  await page.route(units, (route) => route.abort("failed"));
+  await product.tap();
+  await review.getByText(/ยังมีมากกว่านี้/).waitFor();
+  await close();
+  console.log("PASS a long list opens at once, survives a failed search and says when it is not complete");
 }
 
 /** Names of old lots, of which there may be thousands. */
@@ -381,7 +433,6 @@ async function manyNames() {
 async function office(app) {
   const { page, frame, close } = await app.phone("demo-1", MODULE, { width: 820, height: 1180 });
   const row = (text) => frame.locator(".scroll tbody tr").filter({ hasText: text }).first();
-  const cell = (text, label) => row(text).locator(`td[data-label="${label}"]`).innerText();
   const go = async (module) => {
     await button(frame, "เมนู").tap();
     await frame.getByRole("link", { name: module, exact: true }).tap();
@@ -389,7 +440,8 @@ async function office(app) {
   };
   await frame.getByLabel("คลัง", { exact: true }).selectOption({ label: CENTRAL });
   await row("LOT PA-1").waitFor();
-  assert.equal(await cell("LOT PA-1", "ล็อต"), "PA-1");
+  // The page puts the number in place of the id as soon as its own list of lots is there.
+  await row("LOT PA-1").locator('td[data-label="ล็อต"]').getByText("PA-1", { exact: true }).waitFor();
   await button(frame, "ล็อตสินค้า").first().tap();
   await row(AMOX + " · LOT AM-1").waitFor();
 
@@ -418,7 +470,7 @@ async function office(app) {
   };
   assert.deepEqual(
     await exported("หมดอายุ", RENAMED + " · LOT AM-1", ["คงคลัง", "หน่วยฐาน", "หมดอายุ", "คลัง"]),
-    ["1000.000000", "แคปซูล", "2027-01-31", BRANCH],
+    ["1000.000000", "แคปซูล", SOON, BRANCH],
   );
   assert.deepEqual(
     await exported("สต็อกต่ำ", RENAMED, ["ควรสั่ง", "หน่วยฐาน", "คลัง"]),
@@ -430,22 +482,26 @@ async function office(app) {
 
 async function branchClerk(app) {
   assert.equal(thaiTime("2026-12-29T11:30:00.000Z"), "29 ธ.ค. 2569 18:30");
-  const { frame, problems, cards, card, tab, act, submit, refused, answer, done, discard, close } = await open(app, "clerk");
+  const { frame, problems, cards, card, tab, field, act, submit, refused, answer, done, discard, close } = await open(app, "clerk");
   await card("LOT L1").waitFor();
   assert.deepEqual(await frame.getByLabel("คลัง", { exact: true }).locator("option").allInnerTexts(), [BRANCH]);
   assert.equal(await button(frame, "โอนสินค้า").count(), 0);
-  await act("LOT L1", "จอง", { quantity: "10", expires_at: "2027-01-15T18:30" });
+  await act("LOT L1", "จอง", { quantity: "10", expires_at: UNTIL });
   await refused("จองได้ไม่เกิน 9 each");
-  await frame.getByRole("dialog").locator('[name="quantity"]').fill("4");
+  await field("quantity").fill("4");
+  // Android's picker starts at the present minute, and one tap accepts it.
+  await field("expires_at").fill(localTime(Date.now()));
+  await refused("หมดเวลาจองต้องอยู่หลังจากตอนนี้");
+  await field("expires_at").fill(UNTIL);
   await submit();
-  await answer("จอง", ["สินค้าสมมติ 1", "LOT L1", BRANCH, "15 ม.ค. 2570 18:30", "5 each"]);
+  await answer("จอง", ["สินค้าสมมติ 1", "LOT L1", BRANCH, UNTIL_SHOWN, "5 each"]);
   await done();
   await act("LOT L1", "ปรับ", { direction: "ลด", quantity: "6", reason: "แตก" });
   await refused("ลดได้ไม่เกิน 5 each เพราะจองไว้ 4 each");
   await discard();
   await tab("การจอง");
   await card("LOT L1").waitFor();
-  includesAll(await card("LOT L1").innerText(), ["4 each", "15 ม.ค. 2570 18:30", BRANCH]);
+  includesAll(await card("LOT L1").innerText(), ["4 each", UNTIL_SHOWN, BRANCH]);
   await act("LOT L1", "ปล่อยจอง");
   await submit();
   await answer("ปล่อยจอง", ["สินค้าสมมติ 1", "LOT L1", "4 each"]);
@@ -462,7 +518,7 @@ async function main() {
   try {
     const admin = await prepare(app);
     // One after the other, and never more than the API takes in a minute.
-    for (const task of [branchClerk, transfers, central, office]) {
+    for (const task of [branchClerk, longList, transfers, central, office]) {
       await quota(140);
       await task(app, admin);
     }

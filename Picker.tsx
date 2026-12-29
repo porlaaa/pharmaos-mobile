@@ -7,9 +7,10 @@ export type Choice = [value: string, label: string];
 export type Picking = {
   title: string;
   choices: Choice[];
-  partial: boolean; // There are more than the page has loaded.
+  /** The page has not loaded all of them: the others follow, or stay unknown. */
+  rest?: "loading" | "missing";
   selected: string;
-  done: (value?: string) => void;
+  done: (choice?: Choice) => void;
 };
 
 /** True when a number in the word is not part of a longer number: 5 in 5 mg, not in 25 mg. */
@@ -44,7 +45,7 @@ export default function Picker({ picking }: { picking?: Picking }) {
   );
 }
 
-function List({ title, choices, partial, selected, done }: Picking) {
+function List({ title, choices, rest, selected, done }: Picking) {
   const [query, setQuery] = useState("");
   const settled = useSettled(choices);
   return (
@@ -73,18 +74,23 @@ function List({ title, choices, partial, selected, done }: Picking) {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
         ListEmptyComponent={
-          <Text style={s.empty}>
-            {partial
-              ? `ไม่พบใน ${choices.length} รายการล่าสุด ถ้าเก่ากว่านั้น ให้ปิดหน้านี้แล้วใช้ช่องค้นหาที่อยู่เหนือรายการ`
-              : "ไม่พบรายการที่ตรงกับคำค้น"}
-          </Text>
+          rest === "loading" ? undefined : <Text style={s.empty}>ไม่พบรายการที่ตรงกับคำค้น</Text>
+        }
+        ListFooterComponent={
+          rest && (
+            <Text style={s.empty}>
+              {rest === "loading"
+                ? "กำลังโหลดรายการที่เหลือ…"
+                : `โหลดมาได้ ${choices.length} รายการ ยังมีมากกว่านี้ ถ้าไม่เจอ ให้ปิดหน้านี้แล้วใช้ช่องค้นหาที่อยู่เหนือรายการ`}
+            </Text>
+          )
         }
         renderItem={({ item: [value, label] }) => (
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ selected: value === selected }}
             disabled={!settled}
-            onPress={() => done(value)}
+            onPress={() => done([value, label])}
             style={s.item}
           >
             <Text style={[s.text, value === selected && { fontWeight: "700" }]}>

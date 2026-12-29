@@ -2,7 +2,7 @@
 // do it. One of them has no inventory scope, like the built-in purchasing role.
 const assert = require("node:assert/strict");
 const { thaiDate, trim, unscaled } = require("../names.ts");
-const { start, button, doubleTap, enterBarcode, includesAll, loseFirstAnswer } = require("./app.cjs");
+const { start, button, doubleTap, enterBarcode, hold, includesAll, loseFirstAnswer, quota } = require("./app.cjs");
 
 const MODULE = "จัดซื้อ";
 const PARA = "พาราเซตามอล 500 มิลลิกรัม ชนิดเม็ดเคลือบฟิล์ม (ยาสามัญประจำบ้าน)";
@@ -69,6 +69,7 @@ async function prepare(app) {
   );
   await app.api("purchases/receive", { line_id, quantity: "50", lot: "OLD-1", expires_on: "2028-01-31" }, admin);
   await app.rows("update products set archived_at=now() where sku='TH-3'");
+  return admin;
 }
 
 const stored = (app, supplier) =>
@@ -179,25 +180,42 @@ async function batch(app) {
     PARA + " · LOT PA-2", "31 ต.ค. 2571 (ค.ศ. 2028)", "200 เม็ด", "V3 · ผู้ขายจำลอง 3", "W0 · คลังกลาง",
   ]);
   includesAll(await frame.locator(".scroll").innerText(), [GONE + " · LOT OLD-1"]);
-  console.log("PASS history and documents show names instead of ids");
+  // The API searches ids, so a number from a card or a paper needs the help of the app.
+  const [{ number }] = await app.rows(
+    "select o.number from purchase_orders o join suppliers s on s.id=o.supplier_id where s.code='V8' and o.number<>'PO1'",
+  );
+  const words = frame.getByLabel("ค้นหารายการ");
+  await words.fill(number.slice(0, 8));
+  await card("PA-2").waitFor({ state: "hidden" });
+  await card("OLD-1").waitFor();
+  includesAll(await card("OLD-1").innerText(), [number.slice(0, 8), "V8 · ผู้ขายจำลอง 8"]);
+  assert.equal(await frame.locator(".scroll tbody tr").count(), 1);
+  await words.fill("");
+  await card("PA-2").waitFor();
+  console.log("PASS history and documents show names instead of ids, and are found by the order number");
 
   const back = frame.getByRole("dialog", { name: "คืนผู้จำหน่าย" }), quantity = back.getByLabel("จำนวน");
-  await button(card("PA-2"), "คืนผู้จำหน่าย").tap();
-  await back.getByText(PARA + " · LOT PA-2").waitFor();
+  await button(card("PA-1"), "คืนผู้จำหน่าย").tap();
+  await back.getByText(PARA + " · LOT PA-1").waitFor();
   assert.equal(await quantity.inputValue(), "", "sending back everything is not offered");
-  await quantity.fill("201");
+  await quantity.fill("301");
   await button(back, "ยืนยัน").tap();
-  await frame.getByText("คืนได้ไม่เกินที่รับไว้ 200 เม็ด").waitFor();
+  await frame.getByText("คืนได้ไม่เกินที่รับไว้ 300 เม็ด").waitFor();
   await quantity.fill("20");
   await button(back, "ยืนยัน").tap();
   await button(review, "คืนผู้จำหน่าย").waitFor();
-  includesAll(await review.innerText(), ["V3 · ผู้ขายจำลอง 3", "W0 · คลังกลาง", PARA, "LOT PA-2", "20 เม็ด"]);
+  includesAll(await review.innerText(), ["V3 · ผู้ขายจำลอง 3", "W0 · คลังกลาง", PARA, "LOT PA-1", "20 เม็ด"]);
   await doubleTap(page, button(review, "คืนผู้จำหน่าย"));
   await back.waitFor({ state: "hidden" });
   assert.deepEqual(await app.rows("select trim_scale(quantity)::text quantity from supplier_return_items"), [{ quantity: "20" }]);
+  // The API lists the central stock elsewhere, and PA-2 expires before this lot.
+  await button(card("PA-1"), "คืนผู้จำหน่าย").tap();
+  await quantity.fill("300");
+  await button(back, "ยืนยัน").tap();
+  await frame.getByText("คืนได้ไม่เกิน 280 เม็ด ตามที่เหลือในคลัง", { exact: true }).waitFor();
   assert.deepEqual(problems, []);
   await close();
-  console.log("PASS return names product and lot, starts empty and leaves the stock once");
+  console.log("PASS return names product and lot, starts empty, leaves the stock once and knows what is left of the lot");
 }
 
 async function oneByOne(app) {
@@ -213,12 +231,26 @@ async function oneByOne(app) {
   await submit();
   await button(review, CONFIRM).tap();
   await frame.getByText(/ข้อมูลเปลี่ยนจากคำขอเดิม/).waitFor();
+  await submit();
+  await review.getByText("ส่งซ้ำ").waitFor(); // This refusal means that the first try was stored.
+  await button(review, EDIT).tap();
+  await review.waitFor({ state: "hidden" });
+  await frame.getByText("รอบนี้ยังไม่ได้ส่ง แต่รอบก่อนอาจบันทึกไปแล้ว กดยืนยันอีกครั้งเมื่อพร้อม").waitFor();
   assert.deepEqual(await stored(app, "V4"), [{ lot: "PB-1", quantity: "100" }]);
   assert.deepEqual(problems, ["409 /api/v1/purchases/receive-batch"]);
+  // Nobody may be told that this was not stored, or it will be typed in again.
+  const inDoubt = async (choice) => {
+    await button(review, choice).waitFor();
+    includesAll(await review.innerText(), ["ยังไม่รู้ว่าบันทึกแล้วหรือไม่", "ระบบจะไม่บันทึกซ้ำ", "อาจถูกบันทึกไปแล้ว"]);
+    await button(review, choice).tap();
+    await review.waitFor({ state: "hidden" });
+  };
+  await button(page, "‹ กลับเมนูบริหารร้าน · B1").tap();
+  await inDoubt("กลับไปส่งอีกครั้ง");
   await button(detail, "ปิด").tap();
-  await button(review, "ปิดโดยไม่บันทึก").tap();
+  await inDoubt("ปิดเลย");
   await detail.waitFor({ state: "hidden" });
-  console.log("PASS a delivery changed after a lost answer is not stored twice");
+  console.log("PASS a delivery changed after a lost answer is not stored twice, and closing it says so");
 
   const single = frame.getByRole("dialog", { name: "รับสินค้า" });
   await open();
@@ -238,9 +270,18 @@ async function oneByOne(app) {
   await button(single, "ยืนยัน").tap();
   await frame.getByText("เกินยอดค้างรับ 200 เม็ด").waitFor();
   await single.getByLabel("จำนวน").fill("200");
+  // The review takes no taps for a moment only. Looking at every change of the page
+  // finds that moment on a slow machine too.
+  await page.evaluate((name) => {
+    new MutationObserver(() => {
+      window.tookNoTaps ||= [...document.querySelectorAll("[role=dialog] button:disabled")].some((item) => item.textContent === name);
+    }).observe(document.body, { childList: true, subtree: true, attributes: true });
+  }, CONFIRM);
   await doubleTap(page, button(single, "ยืนยัน"));
+  await button(review, CONFIRM).waitFor();
   await page.waitForTimeout(500);
   assert.equal(await button(review, CONFIRM).count(), 1, "the second tap does not answer the review");
+  assert.ok(await page.evaluate("window.tookNoTaps"), "the review takes no taps at first");
   await doubleTap(page, button(review, CONFIRM));
   await single.waitFor({ state: "hidden" });
   assert.deepEqual(await stored(app, "V4"), [{ lot: "PB-1", quantity: "100" }, { lot: "PB-2", quantity: "200" }]);
@@ -276,9 +317,88 @@ async function branchBuyer(app) {
   console.log("PASS receiving for a branch without the inventory scope");
 }
 
+/** Some of a delivery broke, some is held for a customer, and then the lot is recalled. */
+async function sendBack(app, admin) {
+  const { page, frame, problems, close } = await app.phone("branchbuyer", MODULE);
+  const review = page.getByRole("dialog"), back = frame.getByRole("dialog", { name: "คืนผู้จำหน่าย" });
+  const send = async (quantity) => {
+    await back.getByLabel("จำนวน").fill(quantity);
+    await button(back, "ยืนยัน").tap();
+  };
+  const refused = async (quantity, message) => {
+    await send(quantity);
+    await frame.getByText(message, { exact: true }).waitFor();
+  };
+  const [shelf] = await app.rows(
+    "select i.warehouse_id, i.batch_id from inventory_balances i join inventory_batches b on b.id=i.batch_id where b.lot='BU-1'",
+  );
+  await app.api("inventory/adjust", { ...shelf, quantity: "30", direction: "remove", reason: "แตก" }, admin);
+  await button(frame, "ประวัติรับสินค้า").tap();
+  await button(frame.locator(".scroll tbody tr").filter({ hasText: "BU-1" }), "คืนผู้จำหน่าย").tap();
+  await refused("501", "คืนได้ไม่เกินที่รับไว้ 500 แคปซูล");
+  await refused("500", "คืนได้ไม่เกิน 470 แคปซูล ตามที่เหลือในคลัง");
+
+  // Recalled goods cannot be sold any more, but they still go back to the supplier.
+  const expires_at = new Date(Date.now() + 86400000).toISOString();
+  await app.api("inventory/reserve", { ...shelf, quantity: "20", expires_at }, admin);
+  await app.api("inventory/recall", { batch_id: shelf.batch_id, reference: "RC-9", reason: "ผู้ผลิตแจ้ง" }, admin);
+  await refused("470", "คืนได้ไม่เกิน 450 แคปซูล เพราะจองไว้ 20 แคปซูล");
+
+  // The API hides the central stock from some accounts. Then only the API can tell.
+  const balances = "**/api/v1/inventory/balances?*";
+  await page.route(balances, (route) => route.fulfill({ json: [] }));
+  await send("470");
+  await button(review, EDIT).tap();
+  await review.waitFor({ state: "hidden" });
+  await page.unroute(balances);
+
+  // The first try never arrives, and the API refuses the second for good. Nothing can
+  // be stored any more, so the third is checked against the stock like a new one.
+  await page.route("**/api/v1/purchases/return", (route) => route.abort("failed"), { times: 1 });
+  await send("450");
+  await button(review, "คืนผู้จำหน่าย").tap();
+  await frame.getByText(LOST).waitFor();
+  await send("470");
+  await review.getByText("ส่งซ้ำ").waitFor();
+  await button(review, "คืนผู้จำหน่าย").tap();
+  await frame.getByText(/ไม่ผ่านเงื่อนไข/).waitFor();
+  await button(back, "ปิด").tap();
+  await review.getByText("ข้อมูลที่กรอกยังไม่ได้บันทึก").waitFor(); // Now this is certain again.
+  await button(review, "กลับไปกรอกต่อ").tap();
+  await review.waitFor({ state: "hidden" });
+  await app.api("inventory/adjust", { ...shelf, quantity: "10", direction: "remove", reason: "แตก" }, admin);
+  await refused("470", "คืนได้ไม่เกิน 440 แคปซูล เพราะจองไว้ 20 แคปซูล");
+  await frame.getByText(LOST).waitFor({ state: "hidden" }); // The same message comes again.
+
+  const sent = await loseFirstAnswer(page, "purchases/return");
+  await send("440");
+  await button(review, "คืนผู้จำหน่าย").tap();
+  await frame.getByText(LOST).waitFor();
+  await button(back, "ยืนยัน").tap();
+  await review.getByText("ส่งซ้ำ").waitFor(); // It is stored already, so nothing is left to send.
+  await button(review, "คืนผู้จำหน่าย").tap();
+  await back.waitFor({ state: "hidden" });
+  assert.equal(new Set(sent).size, 1);
+  assert.deepEqual(
+    await app.rows(
+      `select trim_scale(s.quantity)::text returned, trim_scale(i.on_hand)::text kept from supplier_return_items s
+        join goods_receipt_items r on r.id=s.received_id
+        join inventory_balances i on i.batch_id=r.batch_id and i.warehouse_id=r.warehouse_id where r.batch_id=$1`,
+      shelf.batch_id,
+    ),
+    [{ returned: "440", kept: "20" }],
+  );
+  assert.deepEqual(
+    problems.filter((problem) => !problem.endsWith("purchases/receipt-document")),
+    ["409 /api/v1/purchases/return"],
+  );
+  await close();
+  console.log("PASS only what is left of a delivery goes back, also after a recall, a refusal or a lost answer");
+}
+
 async function keeper(app) {
   const phone = await app.phone("keeper", MODULE), { page, frame, problems, close } = phone;
-  const { detail, form, review, scan, field, fill } = await delivery(phone, "V6");
+  const { detail, form, review, open, scan, field, fill, submit } = await delivery(phone, "V6");
   const unknown = frame.getByRole("dialog", { name: "ไม่พบบาร์โค้ดในทะเบียน" });
   const back = () => page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({ id: "back" }, "*"));
   await button(detail, BATCH).tap();
@@ -308,8 +428,46 @@ async function keeper(app) {
   await button(review, "ปิดโดยไม่บันทึก").tap();
   await form.waitFor({ state: "hidden" });
   assert.deepEqual([problems, await stored(app, "V6")], [[], []]);
-  await close();
   console.log("PASS Back closes one dialog at a time and asks before a delivery is lost");
+
+  // Reading a photo takes long and stores nothing. It keeps nobody in the form.
+  await open();
+  await button(detail, BATCH).tap();
+  await fill(0, "8850001", "4", "PC-1", "2028-11-30");
+  await page.route("**/api/v1/purchases/recognize-document", () => {}); // Never answers.
+  await form.getByText("AI อ่านภาพใบส่งสินค้า (ตัวช่วยร่าง)").tap();
+  const photo = { name: "note.jpg", mimeType: "image/jpeg", buffer: Buffer.from([255, 216, 255, 217]) };
+  await form.locator('input[accept="image/jpeg"]').setInputFiles(photo);
+  await button(form, "ส่งภาพให้อ่านข้อความ").tap();
+  await form.locator("fieldset:disabled").waitFor({ state: "attached" });
+  await button(detail, "ปิด").tap();
+  await button(review, "ปิดโดยไม่บันทึก").tap();
+  await form.waitFor({ state: "hidden" });
+
+  await open();
+  await button(detail, BATCH).tap();
+  await fill(0, "8850001", "4", "PC-2", "2028-11-30");
+  const answered = await hold(page, "**/api/v1/purchases/receive-batch");
+  await submit();
+  await button(review, CONFIRM).tap();
+  await review.waitFor({ state: "hidden" });
+  await button(detail, "ปิด").tap();
+  await frame.getByText("กำลังส่งรายการ กรุณารอสักครู่").waitFor();
+  assert.equal(await field(0, "lot").inputValue(), "PC-2");
+  // The page keeps the form open until its lists are fresh. The delivery is stored by
+  // then, so closing the form must not call it unsaved.
+  const lists = "**/api/v1/purchases?*", refreshed = await hold(page, lists), refreshing = page.waitForRequest(lists);
+  answered();
+  await refreshing;
+  assert.deepEqual(await stored(app, "V6"), [{ lot: "PC-2", quantity: "400" }]);
+  assert.equal(await form.count(), 1);
+  await button(detail, "ปิด").tap();
+  await detail.waitFor({ state: "hidden" });
+  assert.equal(await review.count(), 0);
+  refreshed();
+  assert.deepEqual(problems, []);
+  await close();
+  console.log("PASS a form says why it stays open, and closes without a question once it is stored");
 }
 
 async function late(app) {
@@ -334,8 +492,10 @@ async function main() {
   formats();
   const app = await start();
   try {
-    await prepare(app);
+    const admin = await prepare(app);
     await Promise.all([batch(app), oneByOne(app), branchBuyer(app), keeper(app).then(() => late(app))]);
+    await quota(80);
+    await sendBack(app, admin);
   } catch (error) {
     error.message = error.message.replaceAll(app.password, "[redacted]");
     throw error;

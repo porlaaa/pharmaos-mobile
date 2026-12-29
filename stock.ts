@@ -1,6 +1,6 @@
 import type { Question } from "./Confirm";
 import {
-  column, isQuantity, plain, scaled, SENT_BEFORE, short, thaiDate, thaiTime, trim, unscaled,
+  column, isQuantity, plain, scaled, SENT_BEFORE, short, thaiDate, thaiTime, trim, unscaled, waitBriefly,
   type Access, type Fact, type List, type Lot, type Names, type Row,
 } from "./names";
 
@@ -17,18 +17,21 @@ const ACTIONS: Record<string, string> = {
 type Item = { batch_id?: string; quantity?: string };
 
 export function createStock(book: Names, { can }: Access) {
-  const { load, need, one, name, person, inBase, inPacks, products, lots, depot } = book;
+  const {
+    load, need, needProducts, one, name, productName, baseUnit, person, inBase, inPacks, products, lots, depot,
+  } = book;
 
-  const product = (id: string) => products.get(id)?.name ?? short(id);
+  // Reports are saved as files, where only a whole id still leads anywhere.
+  const whole = (id: string) => id;
   const expiry = (date?: string | null) => (date ? thaiDate(date) : "—");
   /** The names of lots and of the products in them. */
   async function lotNames(ids: string[]) {
     await need("batches", ids);
-    await need("workspace/units", ids.map((id) => lots.get(id)?.product_id));
+    await needProducts(ids.map((id) => lots.get(id)?.product_id));
   }
   const goods = (batch_id: string) => {
     const lot = lots.get(batch_id);
-    return lot ? product(lot.product_id) + " · LOT " + lot.lot : short(batch_id);
+    return lot ? productName(lot.product_id) + " · LOT " + lot.lot : short(batch_id);
   };
   /** 10 เม็ด, for any amount of a lot. */
   const inLot = (quantity: string, batch_id: string) => inBase(quantity, lots.get(batch_id)?.product_id ?? "");
@@ -37,30 +40,34 @@ export function createStock(book: Names, { can }: Access) {
 
   // The API shows other warehouses to the inventory scope, but balances ask for
   // `read`. So the central warehouse looks empty, even to an administrator. The
-  // expiry report has the same stock, for the same account. This is not reached
-  // any more once the API answers.
-  async function balances(data: Row): Promise<Row[]> {
+  // expiry report has the same stock, for the same account, but without the names of
+  // products and lots. This is not reached any more once the API answers.
+  async function shelf(data: Row): Promise<Row[]> {
     const rows: Row[] = await load("inventory/balances", data);
     if (rows.length || !can("central") || !can("inventory")) return rows;
     const stock: Row[] = await load("reports/expiry", { through: FOREVER });
-    const here = stock.filter(
+    return stock.filter(
       (row) => row.warehouse_id === data.warehouse_id && (!data.product_id || row.product_id === data.product_id),
     );
-    await lotNames(column(here, "batch_id"));
+  }
+  async function balances(data: Row): Promise<Row[]> {
+    const rows = await shelf(data);
+    if (!rows.length || "lot" in rows[0]) return rows;
+    await waitBriefly([need("batches", column(rows, "batch_id")), needProducts(column(rows, "product_id"))]);
     const place = new Map(Array.from(products.keys(), (id, index) => [id, index]));
     const at = (row: Row) => place.get(row.product_id) ?? place.size;
-    return here
+    return rows
       .sort((a, b) => at(a) - at(b)) // The report is sorted by expiry already.
       .map(({ book_value, ...row }) => ({
         ...row,
-        name: product(row.product_id),
-        lot: lots.get(row.batch_id)?.lot,
+        name: productName(row.product_id),
+        lot: lots.get(row.batch_id)?.lot ?? short(row.batch_id),
         ...(can("report") && { book_value }),
       }));
   }
 
   const byProduct = (rows: Row[]) => [
-    need("workspace/units", column(rows, "product_id")),
+    needProducts(column(rows, "product_id")),
     need("warehouses", column(rows, "warehouse_id")),
   ];
   const byLot = (rows: Row[]) => [
@@ -76,7 +83,7 @@ export function createStock(book: Names, { can }: Access) {
     // The actions on a balance send its warehouse and lot, so these ids stay.
     // touch.css hides the column of the lot id.
     "inventory/balances": {
-      names: (rows) => [need("workspace/units", column(rows, "product_id"))],
+      names: (rows) => [needProducts(column(rows, "product_id"))],
       show: ({ name, lot, on_hand, reserved, available, expires_on, product_id, ...row }) => ({
         name: name + " · LOT " + lot,
         on_hand: inBase(on_hand, product_id),
@@ -91,7 +98,7 @@ export function createStock(book: Names, { can }: Access) {
       // Under `reason` the page would offer the request's own reason as the
       // reason for rejecting it.
       show: ({ product_id, quantity, warehouse_id, reason, employee_id, ...row }) => ({
-        name: product(product_id),
+        name: productName(product_id),
         "จำนวนที่ขอ": inBase(quantity, product_id),
         warehouse_id: name(warehouse_id),
         "เหตุผลที่ขอ": reason,
@@ -127,17 +134,17 @@ export function createStock(book: Names, { can }: Access) {
     // Forms print `subject` too. A `name` would take the place of the lot number
     // in the table that a tablet shows.
     batches: {
-      names: (rows) => [need("workspace/units", column(rows, "product_id"))],
-      show: ({ product_id, ...row }) => ({ ...row, subject: product(product_id) }),
+      names: (rows) => [needProducts(column(rows, "product_id"))],
+      show: ({ product_id, ...row }) => ({ ...row, subject: productName(product_id) }),
     },
     "batches#scan": {
-      names: (rows) => [need("workspace/units", column(rows, "product_id"))],
-      show: (row) => ({ ...row, subject: product(row.product_id) }),
+      names: (rows) => [needProducts(column(rows, "product_id"))],
+      show: (row) => ({ ...row, subject: productName(row.product_id) }),
     },
     "batches#tab": {
-      names: (rows) => [need("workspace/units", column(rows, "product_id"))],
+      names: (rows) => [needProducts(column(rows, "product_id"))],
       show: ({ product_id, lot, expires_on, ...row }) => ({
-        name: product(product_id) + " · LOT " + lot,
+        name: productName(product_id) + " · LOT " + lot,
         "หมดอายุ": expiry(expires_on),
         ...row,
       }),
@@ -184,36 +191,41 @@ export function createStock(book: Names, { can }: Access) {
     reorder: {
       names: byProduct,
       show: ({ product_id, warehouse_id, minimum, target, ...row }) => ({
-        name: product(product_id),
+        name: productName(product_id),
         warehouse_id: name(warehouse_id),
         minimum: inBase(minimum, product_id),
         target: inBase(target, product_id),
         ...row,
       }),
     },
-    // The report module exports these two for spreadsheets. Numbers and dates stay
-    // what they are, and the unit gets a column of its own.
+    // The report module exports these for spreadsheets. Numbers and dates stay what
+    // they are, and the unit gets a column of its own. The first row has to fill it,
+    // even with nothing: the headings come from there.
     "reports/low-stock": {
       names: byProduct,
       show: ({ product_id, warehouse_id, ...row }) => ({
-        name: product(product_id),
-        warehouse_id: name(warehouse_id),
+        name: productName(product_id, whole),
+        warehouse_id: name(warehouse_id, whole),
         ...row,
-        base_unit: products.get(product_id)?.base,
+        base_unit: baseUnit(product_id) ?? "",
       }),
     },
     "reports/slow": {
       names: (rows) => [need("warehouses", column(rows, "warehouse_id"))],
-      show: ({ name: medicine, warehouse_id, ...row }) => ({ name: medicine, warehouse_id: name(warehouse_id), ...row }),
+      show: ({ name: medicine, warehouse_id, ...row }) => ({
+        name: medicine,
+        warehouse_id: name(warehouse_id, whole),
+        ...row,
+      }),
     },
     "reports/expiry": {
-      names: byLot,
+      names: (rows) => [...byProduct(rows), need("batches", column(rows, "batch_id"))],
       show: ({ batch_id, product_id, warehouse_id, expires_on, on_hand, book_value, ...row }) => ({
-        name: goods(batch_id),
+        name: productName(product_id, whole) + " · " + (lots.has(batch_id) ? "LOT " + lots.get(batch_id)!.lot : batch_id),
         expires_on,
-        warehouse_id: name(warehouse_id),
+        warehouse_id: name(warehouse_id, whole),
         on_hand,
-        base_unit: products.get(product_id)?.base,
+        base_unit: baseUnit(product_id) ?? "",
         ...row,
         // Balances show the value to the report scope only.
         ...(can("report") && { book_value }),
@@ -229,7 +241,7 @@ export function createStock(book: Names, { can }: Access) {
   const line = (batch_id: string, quantity: string, sign = "", note = "") => {
     const lot = lots.get(batch_id) as Lot;
     return {
-      name: product(lot.product_id),
+      name: productName(lot.product_id),
       detail: ["LOT " + lot.lot, "หมดอายุ " + expiry(lot.expires_on), Number(quantity) && inPacks(quantity, lot.product_id), note]
         .filter(Boolean)
         .join("\n"),
@@ -241,11 +253,14 @@ export function createStock(book: Names, { can }: Access) {
     await Promise.all([lotNames([batch_id]), need("warehouses", [warehouse_id])]);
     const lot = lots.get(batch_id);
     if (!lot) throw Error("ไม่พบล็อตนี้แล้ว กรุณาเปิดรายการใหม่");
-    const rows = await balances({ warehouse_id, product_id: lot.product_id });
+    const rows = await shelf({ warehouse_id, product_id: lot.product_id });
+    await need("batches", rows.filter((candidate) => !candidate.lot).map((candidate) => candidate.batch_id));
     const row = rows.find((candidate) => candidate.batch_id === batch_id);
     const [onHand, reserved, available] = ["on_hand", "reserved", "available"].map((key) => scaled(row?.[key] ?? "0", PLACES));
     // Every delivery of a lot is kept apart, but they stand together on the shelf.
-    const deliveries = rows.filter((candidate) => candidate.lot === lot.lot);
+    const deliveries = rows.filter(
+      (candidate) => (candidate.lot ?? lots.get(candidate.batch_id)?.lot) === lot.lot,
+    );
     const text = (value: bigint) => inLot(unscaled(value, PLACES), batch_id);
     const together = deliveries.reduce((sum, delivery) => sum + scaled(delivery.on_hand, PLACES), 0n);
     const warning: Fact[] = deliveries.length > 1
@@ -347,6 +362,8 @@ export function createStock(book: Names, { can }: Access) {
     async "inventory/reserve"({ warehouse_id, batch_id, quantity, expires_at }, again) {
       const held = amount(quantity), { available, text } = await onShelf(warehouse_id, batch_id);
       if (!again && held > available) throw Error("จองได้ไม่เกิน " + text(available));
+      // The picker of a phone starts at the present minute, which is over at once.
+      if (!again && Date.parse(expires_at) <= Date.now()) throw Error("หมดเวลาจองต้องอยู่หลังจากตอนนี้");
       return {
         title: "ตรวจก่อนจอง",
         facts: [
@@ -381,7 +398,7 @@ export function createStock(book: Names, { can }: Access) {
       return {
         title: "ตรวจใบขอเบิกก่อนส่ง",
         facts: [["ขอเข้าคลัง", name(warehouse_id)], ["เหตุผล", reason], ...(again ? [SENT_BEFORE] : [])],
-        lines: [{ name: product(product_id), detail: inPacks(quantity, product_id), amount: inBase(quantity, product_id) }],
+        lines: [{ name: productName(product_id), detail: inPacks(quantity, product_id), amount: inBase(quantity, product_id) }],
         confirm: "ส่งใบขอเบิก",
       };
     },
@@ -389,7 +406,7 @@ export function createStock(book: Names, { can }: Access) {
       const { warehouse_id, product_id, quantity, reason, employee_id } = await one("inventory/requests", id);
       await Promise.all([...byProduct([{ warehouse_id, product_id }]), ...people([{ employee_id }], "employee_id")]);
       if (!depot.id) await load("warehouses");
-      const stock = depot.id ? await balances({ warehouse_id: depot.id, product_id }) : [];
+      const stock = depot.id ? await shelf({ warehouse_id: depot.id, product_id }) : [];
       const ready = unscaled(stock.reduce((sum, row) => sum + scaled(row.available, PLACES), 0n), PLACES);
       if (!again && depot.id && Number(ready) < Number(quantity))
         throw Error("คลังกลางมีพร้อมโอน " + inBase(ready, product_id) + " น้อยกว่าที่ขอ " + inBase(quantity, product_id));
@@ -402,7 +419,7 @@ export function createStock(book: Names, { can }: Access) {
           ["เหตุผลที่ขอ", reason],
           again ? SENT_BEFORE : ["LOT", "ระบบเลือกที่หมดอายุก่อน ดูได้ตอนอนุมัติโอน"],
         ],
-        lines: [{ name: product(product_id), detail: inPacks(quantity, product_id), amount: inBase(quantity, product_id) }],
+        lines: [{ name: productName(product_id), detail: inPacks(quantity, product_id), amount: inBase(quantity, product_id) }],
         confirm: "สร้างใบโอน",
       };
     },
@@ -417,7 +434,7 @@ export function createStock(book: Names, { can }: Access) {
         if (!isQuantity(item.quantity) || !Number(item.quantity)) throw Error(at + "จำนวนต้องมากกว่า 0 และมีทศนิยมไม่เกิน 6 ตำแหน่ง");
       });
       const [stock] = await Promise.all([
-        balances({ warehouse_id: source_id }),
+        shelf({ warehouse_id: source_id }),
         lotNames(items.map((item) => item.batch_id!)),
         need("warehouses", [source_id, destination_id]),
       ]);
@@ -514,5 +531,5 @@ export function createStock(book: Names, { can }: Access) {
     const lot = lots.get(id);
     return lot && goods(id) + " · หมดอายุ " + expiry(lot.expires_on);
   };
-  return { lists, balances, review, tidy, lotLabel };
+  return { lists, balances, shelf, review, tidy, lotLabel };
 }

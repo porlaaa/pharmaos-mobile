@@ -324,6 +324,8 @@ export default function SmartScanner({
       const units=await session.management(branch.branch_id,"workspace/units","GET",{},randomUUID()) as Row[];
       setLinkProduct(product);setLinkUnits(units.filter(u=>u.product_id===product.id));
       setLinkUnit("");setLinkReview(false);
+      // A pack typed for another product must not be linked to this one.
+      setLinkPackage(false);setPackageName("");setPackageFactor("1");
     });
   }
   function saveLink(){

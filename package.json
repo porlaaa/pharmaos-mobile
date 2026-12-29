@@ -6,7 +6,7 @@
   "scripts": {
     "start": "expo start",
     "typecheck": "tsc --noEmit",
-    "test": "node test/shared.cjs && node test/purchasing.cjs && node test/receiving.cjs && node test/stock.cjs",
+    "test": "node test/pages.cjs && node test/shared.cjs && node test/purchasing.cjs && node test/receiving.cjs && node test/stock.cjs",
     "pretest": "npm run management && node test/export.cjs",
     "management": "node build.mjs",
     "prestart": "npm run management",

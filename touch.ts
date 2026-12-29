@@ -5,6 +5,8 @@
   const LONG_LIST = 12; // Shorter lists are quicker in the system menu.
   const CUT_LIST = 100; // The pages load no more products than this.
   const TAP_SLOP = 10;
+  const LOAD_MS = 8000;
+  const NOTE_MS = 5000;
   const DIALOG = '[role="dialog"]';
   const FORM = DIALOG + " form";
   const CLOSE = ".icon[aria-label='ปิด']";
@@ -19,13 +21,25 @@
     else window.parent.postMessage(body, "*");
     return new Promise<unknown>((resolve) => waiting.set(id, resolve));
   }
+  /** Says something over the page. Its own messages cannot be used from here. */
+  function tell(text: string) {
+    const note = document.createElement("p");
+    note.className = "touch-note";
+    note.setAttribute("role", "alert");
+    note.textContent = text;
+    document.body.append(note);
+    setTimeout(() => note.remove(), NOTE_MS);
+  }
   window.addEventListener("message", (event) => {
     if (window.parent !== window && event.source !== window.parent) return;
-    waiting.get(event.data?.id)?.(event.data.value);
-    waiting.delete(event.data?.id);
+    const { id, value, error } = event.data ?? {};
+    if (waiting.has(id) && error) tell(String(error)); // Otherwise the button seems dead.
+    waiting.get(id)?.(value);
+    waiting.delete(id);
+    if (id === "sent") settle(value);
     // Android's Back button is the ✕ of the top dialog. Escape would reach the
     // dialog below while the top one is still opening.
-    if (event.data?.id === "back")
+    if (id === "back")
       Array.from(document.querySelectorAll(DIALOG)).pop()?.querySelector<HTMLElement>(CLOSE)?.click();
   });
 
@@ -60,26 +74,35 @@
       if (select.isConnected && holds(select, picked.value)) {
         select.value = picked.value;
         select.dispatchEvent(new Event("change", { bubbles: true }));
-      }
+      } else if (select.isConnected) tell("โหลดรายการที่เลือกไม่สำเร็จ กรุณาเลือกอีกครั้ง");
     }
     picking = false;
+  }
+  function type(finder: HTMLInputElement, text: string) {
+    // React ignores a value that was set the usual way.
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(finder, text);
+    finder.dispatchEvent(new Event("input", { bubbles: true }));
   }
   /** Lets the page search for an entry that it has not loaded yet. */
   function load(select: HTMLSelectElement, finder: HTMLInputElement, { value, text }: { value: string; text: string }) {
     if (holds(select, value)) return;
+    const before = finder.value, own = narrowed(finder);
     typed.set(finder, text);
     return new Promise<void>((resolve) => {
       const observer = new MutationObserver(() => holds(select, value) && done());
-      const timer = setTimeout(done, 8000);
+      const timer = setTimeout(() => {
+        // A search that failed leaves an empty list. Bring back the one from before it.
+        typed.set(finder, own ? before : "");
+        type(finder, before);
+        done();
+      }, LOAD_MS);
       function done() {
         observer.disconnect();
         clearTimeout(timer);
         resolve();
       }
       observer.observe(select, { childList: true });
-      // React ignores a value that was set the usual way.
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(finder, text);
-      finder.dispatchEvent(new Event("input", { bubbles: true }));
+      type(finder, text);
     });
   }
   const longSelect = (event: Event) => {
@@ -107,11 +130,36 @@
     void pick(select);
   }, true);
 
-  // Tell the app while a form holds work, so that leaving can be confirmed.
+  // Tell the app what leaving would lose: forms that were filled in, and the cart of a
+  // wholesale order. A bill that was put aside looks the same, but nothing can be
+  // removed from it.
+  const CART = ".cartline [aria-label='ลบ']";
   const drafts = new Set<Element>();
-  let unsaved = false;
+  const doubtful = new WeakSet<Element>(); // Sent without an answer, so maybe stored.
+  const openCart = () => document.querySelector(CART)?.closest(".cartline")?.parentElement;
+  let told = "";
   function report() {
-    if (!!drafts.size !== unsaved) void send("unsaved", { open: (unsaved = !!drafts.size) });
+    const cart = openCart(), work = [...drafts, ...(cart ? [cart] : [])];
+    const state = { form: !!drafts.size, cart: !!cart, doubt: work.some((item) => doubtful.has(item)) };
+    if (told === JSON.stringify(state)) return;
+    told = JSON.stringify(state);
+    void send("unsaved", state);
+  }
+  let lastSent: Element | undefined;
+  window.addEventListener("submit", ({ target }) => {
+    if ((target as Element).matches(FORM)) lastSent = target as Element;
+  }, true);
+  /** What became of the work that was sent last. */
+  function settle(outcome: unknown) {
+    const work = lastSent?.isConnected ? lastSent : openCart();
+    if (!work) return;
+    // The page keeps a stored form open until all of its lists are fresh.
+    if (outcome === "stored") drafts.delete(work);
+    if (outcome === "unknown") {
+      doubtful.add(work);
+      if (work === lastSent) drafts.add(work); // Not every form has something to fill in.
+    } else doubtful.delete(work);
+    report();
   }
   const edited = (event: Event) => {
     const form = (event.target as Element).closest?.(FORM);
@@ -123,11 +171,12 @@
   // The ✕, and "ยกเลิก" right beside the button that saves.
   const closes = (button: HTMLButtonElement) =>
     button.matches(CLOSE) || (button.form?.matches(FORM) && button.textContent === "ยกเลิก");
-  const holdsDraft = (dialog: Element) => Array.from(drafts).some((form) => dialog.contains(form));
+  const draftsIn = (dialog: Element) => Array.from(drafts).filter((form) => dialog.contains(form));
   async function askToClose(cross: HTMLElement) {
     if (asking) return;
     asking = true;
-    agreed = (await send("discard", {})) === true;
+    const doubt = draftsIn(cross.closest(DIALOG)!).some((form) => doubtful.has(form));
+    agreed = (await send("discard", { doubt })) === true;
     asking = false;
     if (agreed) cross.click();
     agreed = false;
@@ -136,7 +185,7 @@
   window.addEventListener("change", edited, true);
   window.addEventListener("click", (event) => {
     const button = (event.target as Element).closest?.("button");
-    if (button && closes(button) && !agreed && holdsDraft(button.closest(DIALOG)!)) {
+    if (button && closes(button) && !agreed && draftsIn(button.closest(DIALOG)!).length) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return void askToClose(button);
@@ -172,7 +221,7 @@
 
   window.addEventListener("pointerdown", (event) => {
     // A thumb easily lands beside a form. Then only its own buttons close it.
-    if (unsaved && (event.target as Element).closest?.(".overlay")) event.stopImmediatePropagation();
+    if (drafts.size && (event.target as Element).closest?.(".overlay")) event.stopImmediatePropagation();
     for (const input of document.querySelectorAll<HTMLInputElement>("input")) {
       if (input.type === "number") input.inputMode = "decimal";
       if (input.type !== "text" || !input.form) continue;

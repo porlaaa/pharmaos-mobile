@@ -12,55 +12,61 @@ type Item = { line_id: string; unit_id?: string; quantity: string; lot: string; 
 
 const FAR_YEARS = 10; // Further away, the year was probably typed as พ.ศ.
 const PLACES = 12; // Packs and factors have 6 decimals each.
+const ORDER_NUMBER = /^[0-9a-f-]{8,36}$/; // Whole, or as much of it as a card shows.
 
-export function createReceiving(book: Names, { can }: Access) {
-  const { load, once, need, one, name, person, pack, inBase, units, products, orders, lots, lines } = book;
+/** `shelf` reads the stock of one warehouse, see stock.ts. */
+export function createReceiving(book: Names, { can }: Access, shelf: (data: Row) => Promise<Row[]>) {
+  const { load, once, need, needProducts, one, name, productName, person, pack, inBase, units, orders, lots, lines } = book;
 
-  // Archived products are no longer among the units. Their order still names them.
-  async function productNames(rows: Row[]) {
-    await need("workspace/units", column(rows, "product_id"));
-    const archived = rows.filter((row) => !products.has(row.product_id));
-    await Promise.all(
-      column(archived, "purchase_id").map((purchase_id) =>
-        once("purchases/lines" + purchase_id, () => load("purchases/lines", { purchase_id })),
-      ),
-    );
-  }
   async function orderNames(rows: Row[]) {
     await need("purchases", column(rows, "purchase_id"));
     const found = column(rows, "purchase_id").map((id) => orders.get(id) ?? {});
     await Promise.all([need("suppliers", column(found, "supplier_id")), need("warehouses", column(found, "warehouse_id"))]);
   }
+  const lotOf = ({ id, batch_id }: Row) => lots.get(batch_id) ?? lots.get(id);
   // LOT numbers need the inventory scope. Without it the receiving documents still
-  // name them, except for goods that were received one by one.
+  // name them, except for goods that were received one by one. Those never get one,
+  // and asking for it at every view would use up the requests of the whole shop.
+  const undocumented = new Set<string>();
   const lotNames = (rows: Row[]): Promise<unknown> =>
     can("inventory")
       ? need("batches", column(rows, "batch_id"))
-      : Promise.allSettled(
-          column(rows, "receipt_id").map((id) =>
+      : Promise.all(
+          column(rows.filter((row) => !lotOf(row) && !undocumented.has(row.receipt_id)), "receipt_id").map((id) =>
             once("purchases/receipt-document" + id, async () => {
               const { items } = await load("purchases/receipt-document", { id });
               for (const item of items) lots.set(item.id, item);
-            }),
+            }).catch(({ status }) => status === 404 && undocumented.add(id)),
           ),
         );
   /** What a row of the receiving history stands for. */
-  function received({ id, product_id, line_id, batch_id, purchase_id }: Row) {
-    const lot = lots.get(batch_id) ?? lots.get(id);
-    const order = orders.get(purchase_id);
+  function received(row: Row) {
+    const lot = lotOf(row), order = orders.get(row.purchase_id);
     return {
-      product: products.get(product_id)?.name ?? lines.get(line_id)?.name ?? short(product_id),
-      lot: lot ? "LOT " + lot.lot : "ไม่มีสิทธิ์ดู LOT",
+      product: productName(row.product_id),
+      lot: lot
+        ? "LOT " + lot.lot
+        : can("inventory") ? "ยังโหลด LOT ไม่ได้ (" + short(row.batch_id) + ")" : "ไม่มีสิทธิ์ดู LOT",
       expiry: lot?.expires_on ? thaiDate(lot.expires_on) : "—",
       supplier: order ? name(order.supplier_id) : "—",
       order: order ? short(order.number) : "—",
     };
   }
 
+  // A card shows the number of its order. The API searches the rows, which hold the id.
+  async function search(words: string): Promise<string> {
+    const typed = words.trim().toLowerCase();
+    if (!ORDER_NUMBER.test(typed)) return words;
+    const found = () => Array.from(orders.values()).find(({ number }) => number.startsWith(typed))?.id;
+    if (!found()) await once("purchases" + typed, () => load("purchases", { q: typed, limit: 1 })).catch(() => {});
+    return found() ?? words;
+  }
+
   const lists: Record<string, List> = {
     "purchases/receipts": {
+      search,
       names: (rows) => [
-        productNames(rows),
+        needProducts(column(rows, "product_id")),
         need("warehouses", column(rows, "warehouse_id")),
         orderNames(rows),
         lotNames(rows),
@@ -84,6 +90,7 @@ export function createReceiving(book: Names, { can }: Access) {
       },
     },
     "purchases/receipt-documents": {
+      search,
       names: (rows) => [
         orderNames(rows),
         // Only an administrator may read other people's names.
@@ -168,6 +175,7 @@ export function createReceiving(book: Names, { can }: Access) {
       ]);
       await Promise.all([
         need("workspace/units", [...ordered.map((line) => line.unit_id), ...items.map((item) => item.unit_id)]),
+        needProducts(column(ordered, "product_id")),
         need("suppliers", [order.supplier_id]),
         need("warehouses", [order.warehouse_id]),
       ]);
@@ -202,14 +210,29 @@ export function createReceiving(book: Names, { can }: Access) {
     }
     if (path === "purchases/return") {
       const row = await one("purchases/receipts", data.received_id);
-      await Promise.all([
-        productNames([row]),
-        need("warehouses", [row.warehouse_id]),
+      const { warehouse_id, product_id, batch_id } = row;
+      const [stock] = await Promise.all([
+        again ? [] : shelf({ warehouse_id, product_id }), // The first try may have taken it out.
+        needProducts([product_id]),
+        need("warehouses", [warehouse_id]),
         orderNames([row]),
         lotNames([row]),
       ]);
-      if (base(data as Item) > scaled(row.quantity, PLACES))
-        throw Error("คืนได้ไม่เกินที่รับไว้ " + inBase(row.quantity, row.product_id));
+      const wanted = base(data as Item);
+      if (wanted > scaled(row.quantity, PLACES))
+        throw Error("คืนได้ไม่เกินที่รับไว้ " + inBase(row.quantity, product_id));
+      // Some of it may have left since. Without a row the account cannot see this
+      // stock, and the API decides.
+      const balance = stock.find((candidate) => candidate.batch_id === batch_id);
+      if (balance) {
+        // Not `available`: recalled and expired goods have none, and still go back.
+        const left = scaled(balance.on_hand, PLACES) - scaled(balance.reserved, PLACES);
+        if (wanted > left)
+          throw Error(
+            "คืนได้ไม่เกิน " + inBase(unscaled(left, PLACES), product_id) +
+              (Number(balance.reserved) ? " เพราะจองไว้ " + inBase(balance.reserved, product_id) : " ตามที่เหลือในคลัง"),
+          );
+      }
       const { product, lot, expiry, supplier } = received(row);
       return {
         title: "ตรวจก่อนคืนผู้จำหน่าย",

@@ -318,9 +318,10 @@ export default function App() {
               setApplied("");
               setBranch(b);
             }}
-            close={() => {
+            close={(reason = "") => {
               openManagement(false);
               if (canRead) refresh();
+              setError(reason); // Comes last, because `refresh` clears it.
             }}
             exit={(reason) => {
               endSession(reason);

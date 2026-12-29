@@ -17,6 +17,8 @@ export type Access = {
 export type List = {
   names?: (rows: Row[]) => Promise<unknown>[];
   show: (row: Row) => Row;
+  /** What to ask the API for when these words are typed above the list. */
+  search?: (words: string) => Promise<string>;
 };
 
 export const LARGEST_PAGE = 500;
@@ -24,6 +26,14 @@ const FEW = 20; // More missing names than this are read in pages, not one by on
 const FRESH_MS = 60000; // Other people add products too.
 // These lists grow without end, and the newest rows are the ones asked about.
 const RECENT: Record<string, number> = { batches: 100, purchases: 100 };
+const NAME_WAIT_MS = 4000; // Names are a help. They must not hold up a list.
+
+/** Waits for names, but not for long. Those that fail are left out. */
+export async function waitBriefly(names: Promise<unknown>[], ms = NAME_WAIT_MS) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.allSettled(names), new Promise((resolve) => (timer = setTimeout(resolve, ms)))]);
+  clearTimeout(timer);
+}
 
 export const isId = (value: unknown) =>
   typeof value === "string" && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
@@ -82,16 +92,19 @@ export const SENT_BEFORE: Fact = [
 ];
 
 export type Lot = { id: string; product_id: string; lot: string; expires_on: string | null };
-type Product = { name: string; base?: string; largest: Unit };
+type Product = { name: string; ones: string[]; largest: Unit };
 export type Names = ReturnType<typeof createNames>;
 export function createNames({ get, can, employee, user, branches }: Access) {
   const names = new Map<string, string>();
   const units = new Map<string, Unit>();
   const products = new Map<string, Product>(); // In the order of their SKU.
+  // What the units leave open: archived products, and which of several units of one
+  // piece the stock is counted in.
+  const registered = new Map<string, { name: string; base_unit: string }>();
   const orders = new Map<string, Row>();
   const lots = new Map<string, Lot>();
   const lines = new Map<string, Row>();
-  const books = [names, units, products, orders, lots];
+  const books = [names, units, products, registered, orders, lots];
   const loads = new Map<string, { at: number; answer: Promise<unknown> }>();
 
   // Every answer that passes teaches names, so most lookups need no request.
@@ -101,10 +114,10 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     "admin/employees": (row) => names.set(row.id, row.name).set(row.user_id, row.name),
     "workspace/units": ({ id, product_id, name, unit, factor }) => {
       units.set(id, { name, unit, factor });
-      const known = products.get(product_id);
+      const known = products.get(product_id), ones = known?.ones ?? [];
       products.set(product_id, {
         name,
-        base: Number(factor) === 1 ? unit : known?.base,
+        ones: Number(factor) === 1 ? [...ones, unit] : ones,
         largest: known && Number(known.largest.factor) > Number(factor) ? known.largest : { name, unit, factor },
       });
     },
@@ -168,13 +181,29 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     }
     await Promise.all(missing().map((id) => once(path + id, () => load(path, { q: id, limit: 1 }))));
   }
+  /** Names and base units of products. The register still knows the archived ones. */
+  async function needProducts(ids: (string | undefined)[]) {
+    await need("workspace/units", ids);
+    const open = [...new Set(ids)].filter((id): id is string => !!id && !baseUnit(id)).slice(0, FEW);
+    await Promise.allSettled(
+      open.map((id) =>
+        once("products/detail" + id, async () => registered.set(id, (await load("products/detail", { id })).product)),
+      ),
+    );
+  }
   async function one(path: string, id: string) {
     const [row] = await get(path, { q: id, limit: 1 });
     if (row?.id !== id) throw Error("ไม่พบเอกสารนี้แล้ว กรุณาเปิดรายการใหม่");
     return row as Row;
   }
 
-  const name = (id: string) => names.get(id) ?? short(id);
+  const name = (id: string, unknown = short) => names.get(id) ?? unknown(id);
+  const productName = (id: string, unknown = short) =>
+    products.get(id)?.name ?? registered.get(id)?.name ?? unknown(id);
+  const baseUnit = (id: string) => {
+    const ones = products.get(id)?.ones;
+    return ones?.length === 1 ? ones[0] : registered.get(id)?.base_unit;
+  };
   const person = (id: string | null) =>
     id && (names.get(id) ?? "ดูชื่อไม่ได้ · " + short(id));
   const pack = ({ unit, factor }: Unit) =>
@@ -186,7 +215,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   };
   /** 300 เม็ด. The stock is counted in base units, whatever the pack was. */
   const inBase = (quantity: string, product_id: string) =>
-    plain(quantity) + " " + (products.get(product_id)?.base ?? "หน่วยฐาน");
+    plain(quantity) + " " + (baseUnit(product_id) ?? "หน่วยฐาน");
 
   /** The same amount in the largest pack: เท่ากับ 0.03 × กล่อง (100 หน่วยฐาน). */
   const inPacks = (quantity: string, product_id: string) => {
@@ -196,7 +225,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   };
 
   return {
-    load, once, need, one, forget, name, person, pack, unitLabel, inBase, inPacks,
+    load, once, need, needProducts, one, forget, name, productName, baseUnit, person, pack, unitLabel, inBase, inPacks,
     units, products, orders, lots, lines, depot,
   };
 }

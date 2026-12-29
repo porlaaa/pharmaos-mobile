@@ -48,6 +48,17 @@ async function loseFirstAnswer(page, path) {
   return sent;
 }
 
+/** Holds back the requests to one address until the returned function is called. */
+async function hold(page, url) {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    await held;
+    await route.continue();
+  });
+  return release;
+}
+
 // The API takes 240 requests a minute from one address, and all phones share it.
 const limit = { remaining: Infinity, reset: 0 };
 /** Waits for the next minute when the API could refuse one of so many requests. */
@@ -170,4 +181,4 @@ async function start() {
   }
   return { rows, api, signIn, phone, password, close };
 }
-module.exports = { start, button, doubleTap, enterBarcode, includesAll, loseFirstAnswer, quota, UUID };
+module.exports = { start, button, doubleTap, enterBarcode, hold, includesAll, loseFirstAnswer, quota, UUID };

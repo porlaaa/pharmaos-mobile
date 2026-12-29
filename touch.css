@@ -61,6 +61,20 @@
   [data-sonner-toast] {
     pointer-events: none !important;
   }
+  /* A note of touch.ts, where the page shows its own. */
+  .touch-note {
+    position: fixed;
+    inset: 72px 16px auto;
+    z-index: 100;
+    margin: 0;
+    padding: 12px 16px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--card);
+    color: var(--ink);
+    box-shadow: 0 4px 16px rgb(0 0 0 / 20%);
+    pointer-events: none;
+  }
   aside {
     max-height: 100dvh;
     overflow-y: auto;

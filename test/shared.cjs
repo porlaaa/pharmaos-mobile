@@ -201,6 +201,13 @@ async function workflow(browser, owner) {
   await fill("กรอกบาร์โค้ด","MOBILE-NEW-ALIAS");
   await button(mobile,"ค้นหาบาร์โค้ด").click();
   await button(mobile,"เชื่อมกับสินค้าเดิมหรือเพิ่มหน่วยบรรจุ").click();
+  // A pack that was typed for one product must not follow to the next.
+  await fill("ค้นหาสินค้าเดิม","สินค้าสมมติ 1");
+  await button(mobile,"ค้นหา").click();
+  await button(mobile,"สินค้าสมมติ 1 · SKU1").click();
+  await mobile.getByRole("switch").first().click();
+  await fill("ชื่อหน่วยบรรจุ","ลัง");
+  await fill("จำนวนหน่วยฐานต่อหน่วยบรรจุ","12");
   await fill("ค้นหาสินค้าเดิม","Mivolis");
   await button(mobile,"ค้นหา").click();
   await button(mobile,"Mivolis Narbenpflege · 4066447835229").click();
@@ -565,14 +572,25 @@ async function workflow(browser, owner) {
       const field = frame.getByPlaceholder("สแกนบาร์โค้ด แล้วกด Enter");
       await field.fill("DEMO-1");
       await field.press("Enter");
+      const cart = frame.locator(".cartline"), leave = button(mobile, "‹ กลับเมนูบริหารร้าน · B1");
+      await cart.waitFor();
+      await leave.click();
+      await visible(mobile, "สินค้าในตะกร้ายังไม่ได้ขาย");
+      await button(mobile, "กลับไปที่ตะกร้า").click();
+      await mobile.getByRole("dialog").waitFor({ state: "hidden" });
+      assert.equal(await cart.count(), 1);
       await button(frame, "พักบิล").click();
       await visible(frame, "พักบิลแล้ว");
+      await cart.waitFor({ state: "hidden" });
+      await leave.click(); // Nothing is lost any more, so nobody is asked.
+      await button(mobile, "เปิดภาพรวมพื้นที่ทำงาน").click();
+      await visible(frame, "ภาพรวมร้านยา");
       const order = await owner.query(
         "select id from sales where branch_id=$1 and wholesale_id is not null and status='suspended'",
         [branch],
       );
       assert.equal(order.rowCount, 1);
-      console.log("PASS wholesale validation and suspended order");
+      console.log("PASS wholesale validation and suspended order, and leaving asks before a cart is lost");
     }
   }
   console.log("Management modules and tabs", modules.length + 1, count, failed);

@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const Decimal = require("../../backend/node_modules/decimal.js");
 const { baht, lineTotal, plain } = require("../names.ts");
-const { start, button, doubleTap, includesAll, UUID } = require("./app.cjs");
+const { start, button, doubleTap, hold, includesAll, UUID } = require("./app.cjs");
 
 // Long enough to push the pack out of a closed select on a phone.
 const DRUG = "พาราเซตามอล 500 มิลลิกรัม ชนิดเม็ดเคลือบฟิล์ม (ยาสามัญประจำบ้าน)";
@@ -69,16 +69,6 @@ const ordersOf = (app, supplier) =>
       where s.code=$1 and o.number<>'PO1' order by o.created_at`,
     supplier,
   );
-/** Holds back one request until the returned function is called. */
-async function hold(page, url) {
-  let release;
-  const held = new Promise((resolve) => (release = resolve));
-  await page.route(url, async (route) => {
-    await held;
-    await route.continue();
-  });
-  return release;
-}
 /** Searches the native list and takes the first result. */
 async function choose(page, select, words, expected, title = "หน่วยสินค้า") {
   await doubleTap(page, select); // The second tap must not pick what is under it.
