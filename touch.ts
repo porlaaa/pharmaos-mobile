@@ -20,6 +20,9 @@
     if (window.parent !== window && event.source !== window.parent) return;
     waiting.get(event.data?.id)?.(event.data.value);
     waiting.delete(event.data?.id);
+    // Android's Back button. Escape closes the top dialog, as it does on the web.
+    if (event.data?.id === "back")
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   });
 
   // Long selects open as a searchable native list.
@@ -88,7 +91,10 @@
         for (const field of fields) field.required = !blank;
       });
   }, true);
+  let dialog = false;
   new MutationObserver(() => {
+    const open = !!document.querySelector('[role="dialog"]');
+    if (open !== dialog) void send("dialog", { open: (dialog = open) });
     if (unsaved && !document.querySelector(FORM)) report(false);
   }).observe(document.body, { childList: true, subtree: true });
 

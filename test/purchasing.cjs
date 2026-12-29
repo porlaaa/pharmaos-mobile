@@ -197,6 +197,25 @@ async function order(app) {
   includesAll(await card.innerText(), ["฿1,300.05", "W0 · คลังกลาง", "ร่าง"]);
   console.log("PASS lost answer, second review and double tap store one order");
 
+  // Only Android has a Back button, and this app runs in a browser. The page has
+  // to report its dialogs and close the top one when the app asks for that.
+  const reported = await page.evaluateHandle(() => {
+    const states = [];
+    window.addEventListener("message", ({ data }) => {
+      const { action, open } = typeof data === "string" ? JSON.parse(data) : {};
+      if (action === "dialog") states.push(open);
+    });
+    return states;
+  });
+  const details = frame.getByRole("dialog", { name: "รายละเอียดรายการ" });
+  await button(card, "รายละเอียด").tap();
+  await details.waitFor();
+  await page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({ id: "back" }, "*"));
+  await details.waitFor({ state: "hidden" });
+  await page.waitForFunction((states) => states.length > 1, reported);
+  assert.deepEqual(await reported.jsonValue(), [true, false]);
+  console.log("PASS Back closes the open dialog of the page");
+
   await button(frame, "เพิ่มใบสั่งซื้อ").tap();
   await form.getByLabel("เลขที่ใบส่งสินค้า").fill("DN-9");
   const back = button(page, "‹ กลับเมนูบริหารร้าน · B1");

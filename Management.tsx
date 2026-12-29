@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Alert,
+  BackHandler,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -85,6 +86,7 @@ export default function Management({
   const reviewing = useRef(false);
   const sending = useRef(0);
   const leaving = useRef(false);
+  const closeDialog = useRef<(() => void) | undefined>(undefined);
   const lastQuestion = useRef<Promise<unknown>>(Promise.resolve());
   const [purchasing] = useState(() =>
     createPurchasing({
@@ -134,6 +136,19 @@ export default function Management({
     leaving.current = false;
     if (out) close();
   }
+  // Android's Back button would otherwise leave the whole app. It closes the top
+  // dialog of the page, or goes back to the menu, with the same questions as the
+  // bar at the top. No dependency list: leave() belongs to the current render.
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (reviewing.current) return true; // The review is about to open.
+      if (closeDialog.current && !unsaved.current && !sending.current) closeDialog.current();
+      else void leave();
+      return true;
+    });
+    return () => listener.remove();
+  });
   // Orders are shown in full before they are sent. Anything but a clear yes
   // leaves the form as it was, with the same idempotency key.
   async function reviewed(path: string, data: Row) {
@@ -216,6 +231,9 @@ export default function Management({
           break;
         case "unsaved":
           unsaved.current = msg.open === true;
+          break;
+        case "dialog":
+          closeDialog.current = msg.open === true ? () => reply({ id: "back" }) : undefined;
           break;
         case "csv":
         case "print":
