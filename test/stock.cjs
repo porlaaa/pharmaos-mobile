@@ -39,6 +39,7 @@ async function prepare(app) {
     for (const [lot, expires_on, quantity] of lots)
       await app.api("purchases/receive", { line_id, lot, expires_on, quantity }, admin);
   }
+  return admin;
 }
 
 /** On hand per lot in one warehouse, for the lots whose number starts like this. */
@@ -84,7 +85,7 @@ async function open(app, subject) {
   return { ...phone, cards, card, form, review, tab, field, act, submit, refused, answer, done, warehouse };
 }
 
-async function central(app) {
+async function central(app, admin) {
   const { page, frame, problems, cards, card, form, review, tab, field, act, submit, refused, answer, done, warehouse, close } =
     await open(app, "head");
   await warehouse(CENTRAL);
@@ -155,6 +156,24 @@ async function central(app) {
   await done();
   console.log("PASS an expired lot cannot be reserved but can be written off");
 
+  // Medicine that a customer brings back is kept apart until it is destroyed.
+  const [sold] = await app.rows(
+    `select w.id warehouse_id, u.id unit_id from warehouses w, product_units u join products p on p.id=u.product_id
+      where w.code='W1' and p.name='สินค้าสมมติ 1' and u.factor=1`,
+  );
+  const { id: sale_id } = await app.api(
+    "pos/sales", { warehouse_id: sold.warehouse_id, items: [{ unit_id: sold.unit_id, quantity: "2" }] }, admin,
+  );
+  await app.api("pos/returns", { sale_id }, admin);
+  await tab("ยากักแยก");
+  await act("สินค้าสมมติ 1 · LOT L1", "บันทึกการกำจัด", { reason: "เผาทำลาย" });
+  await submit();
+  await answer("บันทึกการกำจัด", [BRANCH, "สินค้าสมมติ 1", "LOT L1", "2 หน่วยฐาน", "เผาทำลาย"]);
+  await done();
+  await card("เผาทำลาย").waitFor();
+  assert.equal(await button(card("เผาทำลาย"), "บันทึกการกำจัด").count(), 0);
+  console.log("PASS quarantined goods are named before they are destroyed");
+
   for (const name of await frame.locator(".tabs button").allInnerTexts()) {
     await tab(name);
     await frame.getByText("กำลังโหลด…", { exact: true }).first().waitFor({ state: "hidden" });
@@ -168,14 +187,18 @@ async function central(app) {
   await cards.nth(1).waitFor({ state: "hidden" });
   await act("LOT PA-1", "เรียกคืน", { reference: "RC-1", reason: "ผู้ผลิตแจ้ง" });
   await submit();
-  await answer(EDIT, [PARA, "LOT PA-1", "RC-1", "ยกเลิกการเรียกคืนไม่ได้"]);
-  await button(form, "ยกเลิก").tap();
+  await answer("เรียกคืน LOT นี้", [PARA, "LOT PA-1", "RC-1", "ยกเลิกการเรียกคืนไม่ได้"]);
+  await done();
+  assert.deepEqual(
+    await app.rows("select b.lot, r.reference from product_recalls r join product_recall_batches x on x.recall_id=r.id join inventory_batches b on b.id=x.batch_id where r.reference='RC-1'"),
+    [{ lot: "PA-1", reference: "RC-1" }],
+  );
   await button(card("LOT PA-1"), "รายละเอียด").tap();
   await form.getByText("ปรับยอด").first().waitFor();
   includesAll(await form.locator(".scroll").innerText(), ["รับเข้า", "+300 เม็ด", "ปรับยอด", "−30 เม็ด", "−5 เม็ด", CENTRAL]);
   assert.deepEqual(problems, []);
   await close();
-  console.log("PASS no list of the module shows ids, and the history of a lot reads as a story");
+  console.log("PASS a recall names the lot, no list shows ids, and the history of a lot reads as a story");
 }
 
 async function transfers(app) {
@@ -327,11 +350,11 @@ async function main() {
   await manyNames();
   const app = await start();
   try {
-    await prepare(app);
+    const admin = await prepare(app);
     // One after the other, and never more than the API takes in a minute.
     for (const task of [branchClerk, transfers, central]) {
       await quota(120);
-      await task(app);
+      await task(app, admin);
     }
   } catch (error) {
     error.message = error.message.replaceAll(app.password, "[redacted]");
