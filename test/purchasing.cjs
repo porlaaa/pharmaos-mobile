@@ -45,9 +45,14 @@ async function prepare(app) {
     await app.api("admin/users", account, admin);
   }
   const [{ id: category_id }] = await app.rows("select id from product_categories limit 1");
-  const product = { sku: "LONG-1", name: DRUG, base_unit: "เม็ด", category_id };
-  const { id: product_id } = await app.api("products", product, admin);
-  await app.api("units", { product_id, unit: "กล่อง 10 แผง", factor: "100" }, admin);
+  for (const [sku, name, unit, factor] of [
+    // Listed first, and 500 is its pack size. A search for 500 means the strength.
+    ["LONG-0", "พาราเซตามอล 325 มิลลิกรัม", "กล่อง 50 แผง", "500"],
+    ["LONG-1", DRUG, "กล่อง 10 แผง", "100"],
+  ]) {
+    const { id: product_id } = await app.api("products", { sku, name, base_unit: "เม็ด", category_id }, admin);
+    await app.api("units", { product_id, unit, factor }, admin);
+  }
   // A second request, for the approver to reject.
   const [{ id: warehouse_id }] = await app.rows("select id from warehouses where code='W0'");
   const [{ id: unit_id }] = await app.rows(

@@ -26,7 +26,9 @@ export function search(choices: Choice[], query: string) {
   const exact: Choice[] = [], partial: Choice[] = [];
   for (const choice of choices) {
     const text = choice[1].toLowerCase();
-    if (words.every((word) => standsAlone(text, word))) exact.push(choice);
+    // A pack of 500 must not come before the strength of 500 mg.
+    const name = text.replace(/\s*\([^()]*\)$/, "");
+    if (words.every((word) => standsAlone(name, word))) exact.push(choice);
     else if (words.every((word) => text.includes(word))) partial.push(choice);
   }
   return [...exact, ...partial];
