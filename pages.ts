@@ -1,14 +1,16 @@
 import type { Question } from "./Confirm";
 import type { Choice, Picking } from "./Picker";
+import { createDispensing } from "./dispensing";
 import { createNames, isId, LARGEST_PAGE, trim, waitBriefly, type Access, type List, type Row } from "./names";
 import { createPurchasing } from "./purchasing";
 import { createReceiving } from "./receiving";
 import { createStock } from "./stock";
 
 // Sits between the shared pages and the API: puts names in the lists and has a
-// review ready before anything is stored. What they say about orders, deliveries
-// and stock is written in purchasing.ts, receiving.ts and stock.ts. Ids that later
-// requests need (row id, status, request bodies) are never changed.
+// review ready before anything is stored. What they say about orders, deliveries,
+// stock and medicine is written in purchasing.ts, receiving.ts, stock.ts and
+// dispensing.ts. Ids that later requests need (row id, status, request bodies) are
+// never changed.
 
 // Requests to these change the names of goods, suppliers, places and people.
 const REGISTERS = /^(products|units|suppliers|warehouses|admin)\b/;
@@ -18,6 +20,7 @@ export function createPages(access: Access) {
   const stock = createStock(book, access);
   const purchasing = createPurchasing(book, access);
   const receiving = createReceiving(book, access, stock.shelf);
+  const dispensing = createDispensing(book);
   const lists: Record<string, List> = { ...purchasing.lists, ...receiving.lists, ...stock.lists };
 
   async function read(path: string, data?: Row) {
@@ -41,6 +44,7 @@ export function createPages(access: Access) {
   const review = async (path: string, data: Row, again: boolean): Promise<Question | undefined> =>
     (await purchasing.review(path, data, again)) ??
     (await receiving.review(path, data, again)) ??
+    (await dispensing.review(path, data, again)) ??
     stock.review(path, data, again);
 
   /** What the searchable list offers, with full names for packs and lots. */

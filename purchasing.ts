@@ -70,7 +70,10 @@ export function createPurchasing(book: Names, { get, can }: Access) {
       { name: line.name ?? short(line.unit_id), unit: "หน่วย", factor: line.factor ?? "1" };
     return {
       name,
-      detail: plain(line.quantity) + " × " + pack({ name, ...packing }) + "\nหน่วยละ " + baht(scaled(line.unit_price, 2)),
+      detail: [
+        plain(line.quantity) + " × " + pack({ name, ...packing }),
+        "หน่วยละ " + baht(scaled(line.unit_price, 2)),
+      ],
       amount: baht(lineTotal(line.quantity, line.unit_price)),
     };
   }

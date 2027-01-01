@@ -9,7 +9,8 @@ export type Question = {
   /** Confirming loses work. The way back becomes the main button. */
   danger?: boolean;
   facts?: [label: string, value: string][];
-  lines?: { name: string; detail: string; amount: string }[];
+  /** Each entry of `detail` is a line of its own. */
+  lines?: { name: string; detail: string[]; amount: string }[];
   total?: string;
 };
 export type Asked = Question & { answer: (accepted: boolean) => void };
@@ -29,6 +30,9 @@ export function useSettled(sheet: unknown) {
   return !!sheet && settled === sheet;
 }
 
+/** Names may hold line breaks. Enough of them would push the goods off the screen. */
+export const oneLine = (text: unknown) => String(text ?? "").replace(/[\s\x85]+/g, " ");
+
 /** Full-screen question over the shared pages. `Alert` does nothing on Expo Web. */
 export default function Confirm({ asked }: { asked?: Asked }) {
   // The sheet stays mounted while it slides away. Keep its last content.
@@ -47,15 +51,15 @@ export default function Confirm({ asked }: { asked?: Asked }) {
           {shown?.facts?.map(([label, value]) => (
             <View key={label}>
               <Text style={s.caption}>{label}</Text>
-              <Text style={s.value}>{value}</Text>
+              <Text style={s.value}>{oneLine(value)}</Text>
             </View>
           ))}
           {shown?.lines?.map((line, index) => (
             <View key={index} style={s.line}>
-              <Text style={s.value}>{line.name}</Text>
+              <Text style={s.value}>{oneLine(line.name)}</Text>
               <View style={s.row}>
-                <Text style={[s.caption, { flex: 1 }]}>{line.detail}</Text>
-                <Text style={s.value}>{line.amount}</Text>
+                <Text style={[s.caption, { flex: 1 }]}>{line.detail.map(oneLine).join("\n")}</Text>
+                <Text style={s.value}>{oneLine(line.amount)}</Text>
               </View>
             </View>
           ))}

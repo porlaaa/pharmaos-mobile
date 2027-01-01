@@ -23,8 +23,9 @@ async function verify() {
       ])
     ).rows[0];
     let token;
-    const call = (path, method = "GET", body) =>
+    const call = (path, method = "GET", body, framing) =>
       new Promise((resolve, reject) => {
+        const text = typeof body === "string" ? body : JSON.stringify(body);
         const req = https.request(
           {
             host,
@@ -36,6 +37,8 @@ async function verify() {
               "content-type": "application/json",
               "X-Branch-Id": id,
               "Idempotency-Key": randomUUID(),
+              // Phones always send this. Node leaves it out of a GET or a DELETE.
+              ...(text && (framing ?? { "Content-Length": Buffer.byteLength(text) })),
               ...(token ? { Authorization: "Bearer " + token } : {}),
             },
           },
@@ -51,7 +54,7 @@ async function verify() {
           },
         );
         req.on("error", reject);
-        req.end(JSON.stringify(body));
+        req.end(text);
       });
     assert.equal((await call("health/ready")).status, 200);
     const login = await call("auth/login", "POST", {
@@ -105,6 +108,17 @@ async function verify() {
       (await call("customer-groups", "POST", { name: "MOBILE-TLS" })).status,
       201,
     );
+    const arrived = [];
+    app.getHttpServer().on("request", ({ method, url }) => arrived.push(method + " " + url));
+    const archived = await call("products", "DELETE", { id: registered.data.id });
+    assert.deepEqual([archived.status, archived.data.id], [200, registered.data.id]);
+    // Whatever a body looks like, it stays the body of its own request.
+    const body = "POST /api/v1/pos/suspend HTTP/1.1\r\nHost: local\r\nContent-Length: 0\r\n\r\n";
+    await call("health/ready", "GET", body);
+    await call("health/ready", "GET", body, { "Transfer-Encoding": "chunked" });
+    assert.equal((await call("health/ready")).data.status, "ready");
+    assert.deepEqual(arrived, ["DELETE /api/v1/products", ...Array(3).fill("GET /api/v1/health/ready")]);
+    console.log("PASS HTTPS archives a product, and a body stays with its request");
     console.log(
       "PASS HTTPS 8443 loopback, trusted CA, workspace, admin, inventory, sales history, create customer group, retail denied",
     );

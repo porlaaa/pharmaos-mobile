@@ -1,7 +1,7 @@
 // Lists and writes carry ids only. On a phone the shared table shows them as
 // two-line UUIDs, so nobody can tell what is being approved or received. This is
-// the book of names behind purchasing.ts, receiving.ts and stock.ts, with the
-// number and date formats they share. It can go once the API returns names itself.
+// the book of names behind purchasing.ts, receiving.ts, stock.ts and dispensing.ts,
+// with the number and date formats they share. It can go once the API returns names itself.
 
 export type Row = Record<string, any>;
 export type Unit = { name: string; unit: string; factor: string };
@@ -104,6 +104,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   const orders = new Map<string, Row>();
   const lots = new Map<string, Lot>();
   const lines = new Map<string, Row>();
+  const bills = new Map<string, string>(); // The sale of each line that was on the screen.
   const books = [names, units, products, registered, orders, lots];
   const loads = new Map<string, { at: number; answer: Promise<unknown> }>();
 
@@ -143,9 +144,14 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     if (path === "workspace") {
       if (answer.employee) names.set(employee, answer.employee.name).set(user, answer.employee.name);
       answer.warehouses?.forEach(teach.warehouses);
+    } else if (path === "pos/receipt") {
+      for (const item of answer.items) bills.set(item.id, answer.sale.id);
     } else if (teach[path] && Array.isArray(answer)) answer.forEach(teach[path]);
     return answer;
   }
+  // The API looks for these words in the whole row and gives the newest first. One row is
+  // not enough: a newer document may have the id or number of this one in its texts.
+  const mentioning = (path: string, words: string): Promise<Row[]> => load(path, { q: words, limit: LARGEST_PAGE });
   // A failed load is forgotten, so that the next view tries again.
   function once(key: string, task: () => Promise<unknown>) {
     const known = loads.get(key);
@@ -179,7 +185,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
       const page = await once(path + offset, () => load(path, { limit: LARGEST_PAGE, offset }));
       full = (page as Row[]).length === LARGEST_PAGE;
     }
-    await Promise.all(missing().map((id) => once(path + id, () => load(path, { q: id, limit: 1 }))));
+    await Promise.all(missing().map((id) => once(path + id, () => mentioning(path, id))));
   }
   /** Names and base units of products. The register still knows the archived ones. */
   async function needProducts(ids: (string | undefined)[]) {
@@ -192,9 +198,9 @@ export function createNames({ get, can, employee, user, branches }: Access) {
     );
   }
   async function one(path: string, id: string) {
-    const [row] = await get(path, { q: id, limit: 1 });
-    if (row?.id !== id) throw Error("ไม่พบเอกสารนี้แล้ว กรุณาเปิดรายการใหม่");
-    return row as Row;
+    const row = (await mentioning(path, id)).find((candidate) => candidate.id === id);
+    if (!row) throw Error("ไม่พบเอกสารนี้แล้ว กรุณาเปิดรายการใหม่");
+    return row;
   }
 
   const name = (id: string, unknown = short) => names.get(id) ?? unknown(id);
@@ -225,7 +231,7 @@ export function createNames({ get, can, employee, user, branches }: Access) {
   };
 
   return {
-    load, once, need, needProducts, one, forget, name, productName, baseUnit, person, pack, unitLabel, inBase, inPacks,
-    units, products, orders, lots, lines, depot,
+    load, once, mentioning, need, needProducts, one, forget, name, productName, baseUnit, person, pack, unitLabel,
+    inBase, inPacks, units, products, orders, lots, lines, bills, depot,
   };
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { FlatList, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useSettled } from "./Confirm";
+import { oneLine, useSettled } from "./Confirm";
 
 export type Choice = [value: string, label: string];
 export type Picking = {
@@ -94,7 +94,7 @@ function List({ title, choices, rest, selected, done }: Picking) {
             style={s.item}
           >
             <Text style={[s.text, value === selected && { fontWeight: "700" }]}>
-              {(value === selected ? "✓ " : "") + label}
+              {(value === selected ? "✓ " : "") + oneLine(label)}
             </Text>
           </Pressable>
         )}

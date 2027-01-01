@@ -80,6 +80,9 @@ function forward(host, port, req, res) {
   for (const name of [
     "authorization",
     "content-type",
+    // These two tell where the body ends. Node adds neither to a GET or a DELETE.
+    "content-length",
+    "transfer-encoding",
     "x-branch-id",
     "idempotency-key",
   ])
@@ -91,6 +94,7 @@ function forward(host, port, req, res) {
       path: req.url,
       method: req.method,
       headers,
+      agent: false, // No request shares its connection with another.
       timeout: 18000,
     },
     (reply) => {

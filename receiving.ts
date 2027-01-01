@@ -16,7 +16,7 @@ const ORDER_NUMBER = /^[0-9a-f-]{8,36}$/; // Whole, or as much of it as a card s
 
 /** `shelf` reads the stock of one warehouse, see stock.ts. */
 export function createReceiving(book: Names, { can }: Access, shelf: (data: Row) => Promise<Row[]>) {
-  const { load, once, need, needProducts, one, name, productName, person, pack, inBase, units, orders, lots, lines } = book;
+  const { load, once, mentioning, need, needProducts, one, name, productName, person, pack, inBase, units, orders, lots, lines } = book;
 
   async function orderNames(rows: Row[]) {
     await need("purchases", column(rows, "purchase_id"));
@@ -58,7 +58,7 @@ export function createReceiving(book: Names, { can }: Access, shelf: (data: Row)
     const typed = words.trim().toLowerCase();
     if (!ORDER_NUMBER.test(typed)) return words;
     const found = () => Array.from(orders.values()).find(({ number }) => number.startsWith(typed))?.id;
-    if (!found()) await once("purchases" + typed, () => load("purchases", { q: typed, limit: 1 })).catch(() => {});
+    if (!found()) await once("purchases" + typed, () => mentioning("purchases", typed)).catch(() => {});
     return found() ?? words;
   }
 
@@ -157,11 +157,13 @@ export function createReceiving(book: Names, { can }: Access, shelf: (data: Row)
     });
     return taken;
   }
-  const label = (lot: string, expires_on: string) =>
-    "LOT " + lot + "\nหมดอายุ " + thaiDate(expires_on) +
-    (Number(expires_on.slice(0, 4)) > new Date().getFullYear() + FAR_YEARS
-      ? "\n⚠ ปีหมดอายุไกลผิดปกติ ตรวจว่ากรอกเป็นปี ค.ศ."
-      : "");
+  const label = (lot: string, expires_on: string) => [
+    "LOT " + lot,
+    "หมดอายุ " + thaiDate(expires_on),
+    ...(Number(expires_on.slice(0, 4)) > new Date().getFullYear() + FAR_YEARS
+      ? ["⚠ ปีหมดอายุไกลผิดปกติ ตรวจว่ากรอกเป็นปี ค.ศ."]
+      : []),
+  ];
 
   async function review(path: string, data: Row, again: boolean): Promise<Question | undefined> {
     if (path === "purchases/receive-batch" || path === "purchases/receive") {
@@ -201,7 +203,10 @@ export function createReceiving(book: Names, { can }: Access, shelf: (data: Row)
           const packs = item.unit_id ? item.quantity : (Number(item.quantity) / Number(line.factor)).toFixed(4);
           return {
             name: line.name,
-            detail: (unit ? (item.unit_id ? "" : "เท่ากับ ") + plain(packs) + " × " + pack(unit) + "\n" : "") + label(item.lot, item.expires_on),
+            detail: [
+              ...(unit ? [(item.unit_id ? "" : "เท่ากับ ") + plain(packs) + " × " + pack(unit)] : []),
+              ...label(item.lot, item.expires_on),
+            ],
             amount: inBase(unscaled(base(item), PLACES), line.product_id),
           };
         }),
@@ -243,7 +248,7 @@ export function createReceiving(book: Names, { can }: Access, shelf: (data: Row)
           ...(data.invoice_number ? [["ใบแจ้งหนี้", data.invoice_number] as [string, string]] : []),
           ...(again ? [SENT_BEFORE] : []),
         ],
-        lines: [{ name: product, detail: lot + "\nหมดอายุ " + expiry, amount: inBase(data.quantity, row.product_id) }],
+        lines: [{ name: product, detail: [lot, "หมดอายุ " + expiry], amount: inBase(data.quantity, row.product_id) }],
         confirm: "คืนผู้จำหน่าย",
       };
     }

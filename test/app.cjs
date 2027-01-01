@@ -142,8 +142,10 @@ async function start() {
   const signIn = async (subject) =>
     (await api("auth/login", { org_id, subject, password })).access_token;
 
-  /** Signs in on a new phone and opens a module of the central workspace. */
-  async function phone(subject, module, { width = 390, height = 763, clock = false } = {}) {
+  /** Signs in on a new phone and opens a module of one workspace. */
+  async function phone(
+    subject, module, { width = 390, height = 763, clock = false, workspace = "ศูนย์กลางกระจายสินค้า" } = {},
+  ) {
     const context = await browser.newContext({
       viewport: { width, height },
       hasTouch: true,
@@ -173,7 +175,7 @@ async function start() {
     await page.getByLabel("รหัสผ่าน", { exact: true }).fill(password);
     await button(page, "เข้าสู่ระบบ").tap();
     await button(page, "B1 · สาขาจำลอง 1").tap();
-    await button(page, "ศูนย์กลางกระจายสินค้า").tap();
+    await button(page, workspace).tap();
     await button(page, "เปิดโมดูล " + module).tap();
     const frame = page.frameLocator("iframe");
     await frame.getByRole("heading", { name: module, exact: true }).waitFor();

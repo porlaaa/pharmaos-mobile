@@ -1,5 +1,6 @@
 // Stock on a phone: the built-in warehouse role in its own branch, and the head of
-// the central warehouse. No built-in role may do the work of the second one.
+// the central warehouse. No built-in role may do the work of the second one. At the end,
+// the built-in pharmacist approves medicine in a parked bill.
 const assert = require("node:assert/strict");
 const { createNames, thaiTime } = require("../names.ts");
 const { start, button, doubleTap, enterBarcode, hold, includesAll, loseFirstAnswer, quota, UUID } = require("./app.cjs");
@@ -23,11 +24,14 @@ async function prepare(app) {
   const { id: role_id } = await app.api("admin/roles", { code: "centralhead" }, admin);
   for (const scope of ["read", "inventory", "central", "transfer", "approve", "pharmacy"])
     await app.api("admin/grant", { role_id, permission_id: await id("permissions", scope) }, admin);
-  for (const [subject, staff_no, name, role] of [
+  for (const [subject, staff_no, name, role, license_ref] of [
     ["head", "E91", "สมศักดิ์ หัวหน้าคลังกลาง", role_id],
     ["clerk", "E92", "สมพร พนักงานคลัง", await id("roles", "warehouse")],
+    ["pharmacist", "E93", "สมใจ เภสัชกร", await id("roles", "pharmacist"), "TEST-1"],
   ])
-    await app.api("admin/users", { subject, password: app.password, role_id: role, staff_no, name, branch_id: branch }, admin);
+    await app.api(
+      "admin/users", { subject, password: app.password, role_id: role, staff_no, name, branch_id: branch, license_ref }, admin,
+    );
   const [{ id: category_id }] = await app.rows("select id from product_categories limit 1");
   const supplier_id = await id("suppliers", "V3");
   for (const [name, sku, base_unit, unit, factor, barcode, lots] of [
@@ -70,8 +74,8 @@ const onHand = async (app, warehouse, lots) =>
   );
 
 /** The stock module on one phone, with the steps that every task repeats. */
-async function open(app, subject, options) {
-  const phone = await app.phone(subject, MODULE, options), { page, frame } = phone;
+async function open(app, subject, { module = MODULE, ...options } = {}) {
+  const phone = await app.phone(subject, module, options), { page, frame } = phone;
   const cards = frame.locator(".scroll tbody tr"), card = (text) => cards.filter({ hasText: text }).first();
   const form = frame.getByRole("dialog"), review = page.getByRole("dialog");
   const tab = (name) => button(frame, name).first().tap();
@@ -512,13 +516,44 @@ async function branchClerk(app) {
   console.log("PASS the warehouse role reserves, releases and adjusts in its own branch only");
 }
 
+/** Medicine that a cashier parked waits for the pharmacist, who cannot take an approval back. */
+async function pharmacist(app, admin) {
+  const [medicine] = await app.rows(
+    `select w.id warehouse_id, u.id unit_id from warehouses w, product_units u join products p on p.id=u.product_id
+      where w.code='W1' and p.sku='SKU1' and u.unit='each'`,
+  );
+  const { warehouse_id, unit_id } = medicine;
+  const { number } = await app.api("pos/suspend", { warehouse_id, items: [{ unit_id, quantity: "2" }] }, admin);
+  const { problems, card, form, field, submit, answer, done, close } = await open(
+    app, "pharmacist", { module: "ประวัติการขาย", workspace: "ร้านยาในเครือ" },
+  );
+  const approvals = () =>
+    app.rows(
+      `select e.name, r.external_ref from pharmacist_approvals a join employees e on e.id=a.employee_id
+        left join prescription_references r on r.item_id=a.item_id`,
+    );
+  await button(card("พักบิล"), "รายละเอียด").tap();
+  await button(form, "อนุมัติ").tap();
+  await field("prescription_ref").fill("RX-7");
+  await submit();
+  await answer("ยังไม่อนุมัติ", ["สินค้าสมมติ 1", "2 × each", "2 each", number.slice(0, 8), "RX-7", "แก้ไขหรือเพิ่มเลขใบสั่งยาภายหลังไม่ได้"]);
+  assert.deepEqual(await approvals(), []);
+  await submit();
+  await answer("อนุมัติจ่ายยา");
+  await done();
+  assert.deepEqual(await approvals(), [{ name: "สมใจ เภสัชกร", external_ref: "RX-7" }]);
+  assert.deepEqual(problems, []);
+  await close();
+  console.log("PASS a pharmacist sees the medicine, amount and bill before approving it");
+}
+
 async function main() {
   await manyNames();
   const app = await start();
   try {
     const admin = await prepare(app);
     // One after the other, and never more than the API takes in a minute.
-    for (const task of [branchClerk, longList, transfers, central, office]) {
+    for (const task of [branchClerk, longList, transfers, central, office, pharmacist]) {
       await quota(140);
       await task(app, admin);
     }

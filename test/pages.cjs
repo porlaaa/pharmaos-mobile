@@ -43,6 +43,9 @@ const ANSWERS = {
     { warehouse_id: DEPOT, batch_id: TWIN_LOT, product_id: TWIN, ...later },
   ],
 };
+/** Answers like the API: every row that holds the words anywhere, the newest first. */
+const table = (...rows) => ({ q = "", limit = 200, offset = 0 } = {}) =>
+  rows.filter((row) => JSON.stringify(row).toLowerCase().includes(q.toLowerCase())).slice(offset, offset + limit);
 /** The pages of an account with these scopes, and the requests that they send. */
 function open(answers = {}, scopes = ["read", "inventory", "central", "report"]) {
   const asked = [];
@@ -155,6 +158,61 @@ async function receipts() {
   console.log("PASS the receiving history tells why a lot is missing, and is found by its order number");
 }
 
+async function mentions() {
+  const WANTED = id(30), SUPPLIER = id(31), number = "abcdef12-0000-4000-8000-000000000000";
+  const order = { warehouse_id: DEPOT, total: "5.00" };
+  const answers = {
+    // People type what they like into a document number or a lot, also the id of another row.
+    purchases: table(
+      { ...order, id: id(32), number: id(33), supplier_id: id(34), document_number: WANTED + " " + number },
+      { ...order, id: WANTED, number, supplier_id: SUPPLIER },
+    ),
+    "purchases/lines": () => [{ unit_id: id(20), quantity: "1", unit_price: "5.00" }],
+    "purchases/receipts": () => [],
+    suppliers: () => [{ id: SUPPLIER, code: "V1", name: "ผู้ขาย" }],
+    batches: table(
+      { id: id(99), product_id: TWIN, lot: LOT },
+      ...Array.from({ length: 100 }, (_, index) => ({ id: id(100 + index), product_id: TWIN, lot: "N-" + index })),
+      { id: LOT, product_id: SOLD, lot: "A-1", expires_on: "2029-01-31" },
+    ),
+  };
+  const approval = await open(answers).pages.review("purchases/approve", { id: WANTED }, false);
+  assert.deepEqual(approval.facts[0], ["ผู้จำหน่าย", "V1 · ผู้ขาย"]);
+  const recall = await open(answers).pages.review("inventory/recall", { batch_id: LOT, reference: "R", reason: "R" }, false);
+  assert.equal(recall.lines[0].name, "ยาขายอยู่");
+  const history = open(answers);
+  await history.pages.read("purchases/receipts", { ...TAB, q: number });
+  assert.equal(history.asked("purchases/receipts")[0].q, WANTED);
+  console.log("PASS an order or a lot is found although a newer one mentions it");
+}
+
+async function dispensing() {
+  const BILL = id(60), ITEM = id(61), BOX = id(23), number = "abcdef12-0000-4000-8000-000000000000";
+  const sale = { id: BILL, number, status: "suspended", created_at: "2026-12-29T11:30:00Z" };
+  const item = { id: ITEM, product_id: SOLD, unit_id: BOX, name: "ยาขายอยู่", quantity: "3.000000", factor: "100.000000" };
+  const { pages } = open({
+    "workspace/units": () => [
+      ...ANSWERS["workspace/units"](),
+      { id: BOX, product_id: SOLD, name: "ยาขายอยู่", unit: "กล่อง 10 แผง", factor: "100.000000" },
+    ],
+    "pos/receipt": () => ({ sale, items: [{ ...item, id: id(62), quantity: "1.000000" }, item] }),
+  });
+  const approve = (data, again = false) => pages.review("medicine/approve", { item_id: ITEM, ...data }, again);
+  await assert.rejects(approve(), /เปิดบิล/, "nothing is approved without its bill");
+  await pages.read("pos/receipt", { sale_id: BILL }); // The page opens the bill first.
+  const { facts, lines } = await approve({ prescription_ref: "RX-1" });
+  assert.deepEqual(lines, [{ name: "ยาขายอยู่", detail: ["3 × กล่อง 10 แผง (100 หน่วยฐาน)"], amount: "300 เม็ด" }]);
+  assert.deepEqual(facts.slice(0, 3), [
+    ["เลขที่บิล", "abcdef12"], ["พักบิลเมื่อ", "29 ธ.ค. 2569 18:30"], ["เลขอ้างอิงใบสั่งยา", "RX-1"],
+  ]);
+  assert.deepEqual((await approve()).facts[2], ["เลขอ้างอิงใบสั่งยา", "ไม่ได้ใส่"]);
+  sale.status = "posted"; // Sold on another screen meanwhile.
+  await assert.rejects(approve(), /ขายไปแล้ว/);
+  const second = await approve({}, true); // The first try may have been stored before that.
+  assert.equal(second.facts.at(-1)[0], "ส่งซ้ำ");
+  console.log("PASS medicine is reviewed with its pack, amount and bill before it is approved");
+}
+
 async function longLists() {
   const page = [[SOLD, "ยาขายอยู่ · SKU1"]];
   assert.deepEqual(await open().pages.allChoices(page), { choices: [...page, [TWIN, "ยาสองหน่วย"]], rest: undefined });
@@ -167,7 +225,7 @@ async function longLists() {
 }
 
 async function main() {
-  for (const task of [archivedAndAmbiguous, slowNames, reports, receipts, longLists]) await task();
+  for (const task of [archivedAndAmbiguous, slowNames, reports, receipts, mentions, dispensing, longLists]) await task();
 }
 main().catch((error) => {
   console.error(error.stack);

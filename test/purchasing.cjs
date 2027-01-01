@@ -59,6 +59,16 @@ async function prepare(app) {
   );
   const request = { warehouse_id, unit_id, quantity: "2", reason: "เหตุผลของผู้ขอ" };
   await app.api("purchases/requests", request, { token: await app.signIn("requester"), branch });
+  // An order with line breaks in every name. Imported files and other programs may send them.
+  const tall = (start, end) => start + "\n".repeat(120) + end;
+  const { id: product_id } = await app.api(
+    "products", { sku: "TALL", name: tall("ยาน้ำ", "แก้ไอ"), base_unit: "ขวด", category_id }, admin,
+  );
+  const { id: crate } = await app.api("units", { product_id, unit: tall("ลัง", "ใหญ่"), factor: "24" }, admin);
+  const supplier = await app.api("suppliers", { code: "V11", name: tall("ผู้ขาย", "ชื่อยาว") }, admin);
+  const items = [crate, unit_id].map((unit_id) => ({ unit_id, quantity: "1", unit_price: "10" }));
+  await app.api("purchases", { supplier_id: supplier.id, warehouse_id, items }, admin);
+  return admin;
 }
 
 const ordersOf = (app, supplier) =>
@@ -357,6 +367,46 @@ async function approve(app) {
   console.log("PASS approval shows every line and its price, and waits for a clear yes");
 }
 
+/** What people typed into other fields must not hide what is being approved. */
+async function typedTexts(app, admin) {
+  const { page, frame, problems, close } = await app.phone("approver", MODULE);
+  const form = frame.getByRole("dialog"), review = page.getByRole("dialog");
+  const ask = async () => {
+    await button(frame.locator(".scroll tbody tr").filter({ hasText: "V11 · ผู้ขาย ชื่อยาว" }), "อนุมัติ").tap();
+    await button(form, "ยืนยัน").tap();
+    await button(review, "อนุมัติใบสั่งซื้อ").waitFor();
+  };
+  await ask();
+  includesAll(await review.innerText(), ["V11 · ผู้ขาย ชื่อยาว", "ยาน้ำ แก้ไอ", "1 × ลัง ใหญ่ (24 หน่วยฐาน)"]);
+  const last = await review.getByText("สินค้าสมมติ 9", { exact: true }).boundingBox();
+  const total = await review.getByText("ยอดรวม 2 รายการ").boundingBox();
+  assert.ok(last.y + last.height < total.y, "both products can be seen without scrolling");
+  await button(review, "ยังไม่อนุมัติ").tap();
+  await review.waitFor({ state: "hidden" });
+  await button(form, "ยกเลิก").tap();
+
+  // A newer order has the id of this one as the number of its delivery note.
+  const [{ id, warehouse_id }] = await app.rows(
+    "select o.id, o.warehouse_id from purchase_orders o join suppliers s on s.id=o.supplier_id where s.code='V11'",
+  );
+  const [{ id: supplier_id }] = await app.rows("select id from suppliers where code='V9'");
+  const [{ id: unit_id }] = await app.rows(
+    "select u.id from product_units u join products p on p.id=u.product_id where p.sku='SKU9' and u.unit='box'",
+  );
+  const items = [{ unit_id, quantity: "1", unit_price: "1" }];
+  await app.api(
+    "purchases", { supplier_id, warehouse_id, document_number: id, document_date: "2026-12-29", items }, admin,
+  );
+  await ask();
+  await button(review, "อนุมัติใบสั่งซื้อ").tap();
+  await form.waitFor({ state: "hidden" });
+  const stored = async (supplier) => (await ordersOf(app, supplier)).map((order) => order.status);
+  assert.deepEqual([await stored("V11"), await stored("V9")], [["posted"], ["draft"]]);
+  assert.deepEqual(problems, []);
+  await close();
+  console.log("PASS an approval shows its goods and finds its order, whatever was typed elsewhere");
+}
+
 async function smallPhone(app) {
   // The purchasing role cannot list warehouses, only the ones of its own branch.
   const { page, frame, problems, close } = await app.phone("buyer", MODULE, { width: 320, height: 480 });
@@ -410,9 +460,9 @@ async function main() {
   amounts();
   const app = await start();
   try {
-    await prepare(app);
+    const admin = await prepare(app);
     await Promise.all([
-      request(app).then(() => order(app)).then(() => approve(app)),
+      request(app).then(() => order(app)).then(() => approve(app)).then(() => typedTexts(app, admin)),
       sheet(app).then(() => suppliers(app)),
       smallPhone(app),
       lateAnswer(app),

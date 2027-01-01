@@ -242,9 +242,12 @@ export function createStock(book: Names, { can }: Access) {
     const lot = lots.get(batch_id) as Lot;
     return {
       name: productName(lot.product_id),
-      detail: ["LOT " + lot.lot, "หมดอายุ " + expiry(lot.expires_on), Number(quantity) && inPacks(quantity, lot.product_id), note]
-        .filter(Boolean)
-        .join("\n"),
+      detail: [
+        "LOT " + lot.lot,
+        "หมดอายุ " + expiry(lot.expires_on),
+        Number(quantity) ? inPacks(quantity, lot.product_id) : "",
+        note,
+      ].filter(Boolean),
       amount: sign + inBase(quantity, lot.product_id),
     };
   };
@@ -398,7 +401,7 @@ export function createStock(book: Names, { can }: Access) {
       return {
         title: "ตรวจใบขอเบิกก่อนส่ง",
         facts: [["ขอเข้าคลัง", name(warehouse_id)], ["เหตุผล", reason], ...(again ? [SENT_BEFORE] : [])],
-        lines: [{ name: productName(product_id), detail: inPacks(quantity, product_id), amount: inBase(quantity, product_id) }],
+        lines: [{ name: productName(product_id), detail: [inPacks(quantity, product_id)], amount: inBase(quantity, product_id) }],
         confirm: "ส่งใบขอเบิก",
       };
     },
@@ -419,7 +422,7 @@ export function createStock(book: Names, { can }: Access) {
           ["เหตุผลที่ขอ", reason],
           again ? SENT_BEFORE : ["LOT", "ระบบเลือกที่หมดอายุก่อน ดูได้ตอนอนุมัติโอน"],
         ],
-        lines: [{ name: productName(product_id), detail: inPacks(quantity, product_id), amount: inBase(quantity, product_id) }],
+        lines: [{ name: productName(product_id), detail: [inPacks(quantity, product_id)], amount: inBase(quantity, product_id) }],
         confirm: "สร้างใบโอน",
       };
     },
@@ -518,7 +521,7 @@ export function createStock(book: Names, { can }: Access) {
       return {
         title: "ตรวจก่อนบันทึกการกำจัด",
         facts: [["คลัง", name(held.warehouse_id)], ["เหตุผล", reason], ...(again ? [SENT_BEFORE] : [])],
-        lines: [{ name: held.name, detail: "LOT " + held.lot, amount: plain(held.quantity) + " หน่วยฐาน" }],
+        lines: [{ name: held.name, detail: ["LOT " + held.lot], amount: plain(held.quantity) + " หน่วยฐาน" }],
         confirm: "บันทึกการกำจัด",
         danger: true,
       };
